@@ -1,12 +1,16 @@
 """Runs the real image against a pretend camera and checks that video arrives."""
-import http.cookiejar, json, subprocess, sys, time, urllib.error, urllib.request
+import http.cookiejar, json, os, subprocess, sys, time, urllib.error, urllib.request
+from playwright.sync_api import sync_playwright
 from websockets.sync.client import connect
 
 BASE = "http://127.0.0.1:8080"
 CAMERA = json.dumps({
     "rtsp": {"username": "cam", "password": "p@ss/w#rd"},
     "app": {"modules": ["api", "rtsp", "exec"]},
-    "streams": {"one": "exec:ffmpeg -hide_banner -loglevel error -re -f lavfi -i testsrc=size=640x360:rate=10 "
+    "streams": {"two": "exec:ffmpeg -hide_banner -loglevel error -re -f lavfi -i testsrc2=size=1280x720:rate=10 "
+                       "-f lavfi -i sine -c:v libx264 -preset ultrafast -tune zerolatency -g 10 -pix_fmt yuv420p "
+                       "-c:a aac -rtsp_transport tcp -f rtsp {output}",
+                "one": "exec:ffmpeg -hide_banner -loglevel error -re -f lavfi -i testsrc=size=640x360:rate=10 "
                        "-f lavfi -i sine -c:v libx264 -preset ultrafast -tune zerolatency -g 10 -pix_fmt yuv420p "
                        "-c:a aac -rtsp_transport tcp -f rtsp {output}"},
 })
@@ -45,6 +49,72 @@ def frames(cam, quality):
         return kind, size
 
 
+def browser():
+    """Uses the real page in Chrome: log in, add a camera, watch, lose the camera, get it back."""
+    os.makedirs("shots", exist_ok=True)
+    playing = "() => { const v = [...document.querySelectorAll('.pic')]; return v.length && v.every(x => x.dataset.state === 'playing' && x.querySelector('video').videoWidth) }"
+    with sync_playwright() as p:
+        chrome = p.chromium.launch(channel="chrome")
+        page = chrome.new_page(viewport={"width": 1280, "height": 800}, locale="en-GB")
+        problems = []
+        page.on("pageerror", lambda e: problems.append(str(e)))
+        page.on("console", lambda m: problems.append(m.text) if "Content Security" in m.text else None)
+        shot = lambda name: page.screenshot(path=f"shots/{name}.png")
+        page.goto(BASE)
+        shot("login")
+        page.fill("[name=name]", "ana")
+        page.fill("[name=password]", "long enough")
+        page.click("#gate .pri")
+        page.wait_for_function(playing, timeout=30_000)
+
+        page.click("nav [data-v=settings]")
+        page.click(".fab")
+        for k, v in {"name": "Garden", "main": "rtsp://camera:8554/two", "user": "cam", "password": "p@ss/w#rd", "place": "Outside"}.items():
+            page.fill(f"#camera [name={k}]", v)
+        page.click("[data-a=test]")
+        page.wait_for_function("() => document.querySelector('.ok').textContent.includes('1280')", timeout=30_000)
+        shot("add-camera")
+        page.click("#camera .pri")
+        page.wait_for_function("() => document.querySelectorAll('.cam').length === 2", timeout=30_000)
+        shot("settings")
+        page.click("nav [data-v=live]")
+        page.wait_for_function(playing, timeout=30_000)
+        shot("grid")
+        page.click(".grid .pic >> nth=1")
+        page.wait_for_function(playing, timeout=30_000)
+        page.click("[data-a=sound]")
+        time.sleep(3)
+        late = page.evaluate("() => { const v = document.querySelector('video'); return v.buffered.end(v.buffered.length - 1) - v.currentTime }")
+        assert late < 3 and not page.evaluate("() => document.querySelector('video').muted"), late
+        print("seconds behind live:", round(late, 2))
+        shot("camera")
+
+        sh("docker", "stop", "-t", "1", "camera")
+        page.wait_for_selector(".msg:not([hidden])", timeout=70_000)
+        shot("offline")
+        sh("docker", "start", "camera")
+        page.wait_for_function(playing, timeout=60_000)
+        print("came back on its own")
+
+        page.set_viewport_size({"width": 390, "height": 800})
+        page.evaluate("() => localStorage.clear()")
+        page.goto(BASE + "/#settings")
+        page.click("[data-a=tab][data-v=gen]")
+        page.select_option("#lang", "bg")
+        page.click("[data-a=theme][data-v=dark]")
+        page.wait_for_function("() => document.documentElement.lang === 'bg'")
+        time.sleep(1)
+        shot("phone-settings")
+        page.reload()
+        page.wait_for_function("() => document.documentElement.lang === 'bg' && document.documentElement.dataset.th === 'dark'")
+        page.goto(BASE + "/#live")
+        page.wait_for_function(playing, timeout=30_000)
+        assert page.evaluate("() => document.documentElement.scrollWidth <= innerWidth")
+        shot("phone-grid")
+        assert not problems, problems
+        chrome.close()
+
+
 try:
     sh("docker", "network", "create", "smoke")
     sh("docker", "run", "-d", "--name", "camera", "--network", "smoke", "alexxit/go2rtc:1.11.0", "go2rtc", "-config", CAMERA)
@@ -65,7 +135,8 @@ try:
     assert code == 200 and cam["info"]["width"] == 640 and cam["info"]["audio"] == "aac", (code, cam)
     print("main", frames(cam["id"], "main"))
     print("sub", frames(cam["id"], "sub"))
-    sh("docker", "restart", "mirilla")
+    browser()
+    sh("docker", "restart", "-t", "5", "mirilla")
     time.sleep(4)
     print("after restart", frames(cam["id"], "main"))
     assert "p@ss" not in sh("docker", "logs", "mirilla") and "p%40ss" not in sh("docker", "logs", "mirilla")

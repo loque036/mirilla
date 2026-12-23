@@ -65,7 +65,7 @@ func (s *Server) Handler() http.Handler {
 	m.HandleFunc("DELETE /api/cameras/{id}", s.admin(s.deleteCamera))
 	m.HandleFunc("POST /api/test", s.admin(s.test))
 	m.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) { fail(w, 404, "not_found") })
-	m.Handle("GET /", http.FileServerFS(s.files))
+	m.Handle("/", http.FileServerFS(s.files))
 
 	// Refuse changes asked for by other websites.
 	safe := http.NewCrossOriginProtection().Handler(m)
@@ -259,17 +259,17 @@ func (l *limiter) failed() {
 /* cameras */
 
 type cameraView struct {
-	ID string `json:"id"`
-	Name string `json:"name"`
-	Place string `json:"place"`
-	TZ string `json:"tz"`
-	Online bool `json:"online"`
-	HasSub bool `json:"hasSub"`
-	Info store.Info `json:"info"`
-	Main string `json:"main,omitempty"`
-	Sub string `json:"sub,omitempty"`
-	User string `json:"user,omitempty"`
-	HasPassword bool `json:"hasPassword,omitempty"`
+	ID          string     `json:"id"`
+	Name        string     `json:"name"`
+	Place       string     `json:"place"`
+	TZ          string     `json:"tz"`
+	Online      bool       `json:"online"`
+	HasSub      bool       `json:"hasSub"`
+	Info        store.Info `json:"info"`
+	Main        string     `json:"main,omitempty"`
+	Sub         string     `json:"sub,omitempty"`
+	User        string     `json:"user,omitempty"`
+	HasPassword bool       `json:"hasPassword,omitempty"`
 }
 
 func (s *Server) view(c store.Camera, admin bool) cameraView {

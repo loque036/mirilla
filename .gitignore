@@ -2,3 +2,4 @@
 /mirilla
 *.exe
 __pycache__/
+/shots/

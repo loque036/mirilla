@@ -23,4 +23,7 @@ jobs:
       - uses: actions/checkout@v7
       - run: docker build -t mirilla .
       - name: Try it with a pretend camera
-        run: pip install -q websockets && python3 test/smoke.py
+        run: pip install -q websockets playwright && python3 test/smoke.py
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with: { name: screenshots, path: shots, retention-days: 7, if-no-files-found: ignore }
