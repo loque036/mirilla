@@ -310,7 +310,7 @@ function editCamera(c) {
     ${field('sub', 'low_address', c?.sub, 'low_address_note', 'placeholder="rtsp://192.168.1.20/stream2" autocapitalize="none" spellcheck="false"')}
     <div class="pair">${field('user', 'camera_user', c?.user, '', 'autocapitalize="none" spellcheck="false"')}
     <label class="f">${esc(t('password'))}<input type="password" name="password" autocomplete="new-password" placeholder="${c?.hasPassword ? '••••••••' : ''}">${c?.hasPassword ? `<small>${esc(t('password_kept'))}</small>` : ''}</label></div>
-    <div class="pair">${field('place', 'place', c?.place, 'place_note', 'list="places" maxlength="40"')}<datalist id="places">${places.map((p) => `<option value="${esc(p)}">`).join('')}</datalist>
+    <div class="pair"><div>${field('place', 'place', c?.place, 'place_note', 'maxlength="40"')}${places.length ? `<div class="chips" role="group" aria-label="${esc(t('place'))}">${places.map((p) => `<button type="button" data-a="usePlace" data-v="${esc(p)}">${esc(p)}</button>`).join('')}</div>` : ''}</div>
     <label class="f">${esc(t('time_zone'))}<select name="tz">${zones.map((z) => `<option ${z === here ? 'selected' : ''}>${esc(z)}</option>`).join('')}</select></label></div>
     <div class="err" role="alert"></div><div class="ok" role="status"></div>
     <div class="acts">${c ? `<button type="button" class="btn danger pushed" data-a="remove" data-v="${c.id}">${esc(t('remove'))}</button>` : ''}
@@ -382,6 +382,7 @@ const actions = {
   clock: (v) => (setPref('clock', v), draw()),
   edit: (v) => editCamera(cameras.find((c) => c.id === v)),
   close: closeDialog,
+  usePlace: (v, b) => (b.closest('form').elements.place.value = v),
   test: (_, b) => {
     const form = b.closest('form');
     if (form.reportValidity()) busy(form, b, async (f) => describe(await api('POST', 'test', { ...f, id: form.dataset.id })));

@@ -127,3 +127,4 @@ button[aria-busy=true]{opacity:.6;pointer-events:none}
 .ok{white-space:pre-line}.acts{flex-wrap:wrap}
 .push{margin-left:auto}.pushed{margin-right:auto}.gap{margin-bottom:12px}.under{margin-top:10px}.over{margin-top:18px}
 .f{align-content:start}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin:-10px 0 20px}.chips button{min-height:44px;padding:0 16px;font-size:15px;background:var(--fill);max-width:100%;overflow-wrap:anywhere}

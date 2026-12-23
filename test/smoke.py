@@ -78,6 +78,12 @@ def browser():
         page.click("#camera .pri")
         page.wait_for_function("() => document.querySelectorAll('.cam').length === 2", timeout=30_000)
         shot("settings")
+        page.click(".fab")
+        page.click(".chips button")
+        assert page.input_value("#camera [name=place]") == "Outside"
+        page.locator(".chips").scroll_into_view_if_needed()
+        shot("places")
+        page.click("[data-a=close]")
         page.click("nav [data-v=live]")
         page.wait_for_function(playing, timeout=30_000)
         shot("grid")
