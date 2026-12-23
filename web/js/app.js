@@ -22,7 +22,8 @@ const ICONS = {
   plus: icon('<path d="M12 5v14M5 12h14"/>'),
 };
 
-const DEFAULTS = { theme: 'system', hue: 265, lang: 'auto', clock: 'left', cols: 3, phoneCols: 1 };
+const DEFAULTS = { theme: 'system', hue: 265, lang: 'auto', clock: 'left', shape: '16:9', fit: 'whole', cols: 3, phoneCols: 1 };
+const SHAPES = { '16:9': 16 / 9, '4:3': 4 / 3 };
 let me = null;
 let prefs = { ...DEFAULTS };
 let cameras = [];
@@ -73,11 +74,14 @@ function setPref(key, value) {
   if (me) saving = setTimeout(() => api('PUT', 'prefs', prefs).catch((e) => toast(errorText(e))), 600);
 }
 
+const shape = () => SHAPES[prefs.shape] || SHAPES['16:9'];
+
 function applyPrefs() {
   if (prefs.theme === 'system') delete root.dataset.th;
   else root.dataset.th = prefs.theme;
   root.style.setProperty('--h', Number(prefs.hue));
-  main.className = prefs.clock === 'left' ? '' : prefs.clock;
+  main.className = `${prefs.clock} fit-${prefs.fit}`;
+  root.style.setProperty('--shape', shape());
 }
 
 async function loadCameras() {
@@ -135,7 +139,7 @@ const tick = () => $$('.ck').forEach((e) => (e.textContent = clock(e.dataset.tz)
 /* live pictures */
 
 const picture = (c, name) => `
-  <video ${c.info.height / c.info.width > 0.7 ? 'class="fit"' : ''} muted playsinline></video>
+  <video ${Math.abs(c.info.width / c.info.height / shape() - 1) < 0.03 ? 'class="near"' : ''} muted playsinline></video>
   <span class="wait"></span><span class="msg" hidden></span>
   <span class="ck" data-tz="${esc(c.tz)}"></span>
   ${name ? `<span class="nm"><span>${esc(c.name)}</span></span>` : ''}`;
@@ -264,6 +268,8 @@ function drawCamera(c) {
       <button class="btn" data-a="full" aria-label="${esc(t('full_screen'))}">${ICONS.full}<span class="txt">${esc(t('full_screen'))}</span></button>
       <span class="row push"><button class="btn ic" data-a="step" data-v="-1" aria-label="${esc(t('previous'))}">${ICONS.back}</button><button class="btn ic" data-a="step" data-v="1" aria-label="${esc(t('next'))}">${ICONS.next}</button></span>
     </div><p class="soft sm" id="note">${esc(q === 'main' ? streamText(i) : t('low_note'))}</p>`;
+  // Shown whole, a single camera gets a frame of its own shape, without bars.
+  if (prefs.fit === 'whole' && i.height) $('#big').style.setProperty('--shape', i.width / i.height);
   play($('#big'), c, q);
   $('#big video').muted = !(sound && i.audio);
 }
@@ -282,6 +288,8 @@ function drawSettings() {
         .map((p) => `<div class="cam"><button class="open two-col" ${me.admin ? '' : 'disabled'} data-a="editPlace" data-v="${p.id}"><span><b>${esc(p.name)}</b><br><span class="soft sm">${esc(`${zoneName(p.tz)} · ${t('camera_count', { n: cameras.filter((c) => c.placeId === p.id).length })}`)}</span></span>${me.admin ? ICONS.next : ''}</button></div>`)
         .join('') || `<p class="soft">${esc(t('no_places'))}</p>`}</div></section></div>
     <section class="t-gen">
+      <div class="card"><h2>${esc(t('picture'))}</h2><p class="lb">${esc(t('shape'))}</p>${segment('shape', prefs.shape, Object.keys(SHAPES).map((s) => [s, s]), t('shape'))}
+        <p class="lb over">${esc(t('other_shape'))}</p>${segment('fit', prefs.fit, [['whole', t('whole')], ['crop', t('crop')], ['stretch', t('stretch')]], t('other_shape'))}<p class="soft sm under">${esc(t(`${prefs.fit}_note`))}</p></div>
       <div class="card"><h2>${esc(t('clock'))}</h2>${segment('clock', prefs.clock, [['left', t('left')], ['right', t('right')], ['off', t('off')]], t('clock'))}<p class="soft sm under">${esc(t('clock_note'))}</p></div>
       <div class="card"><h2>${esc(t('appearance'))}</h2><p class="lb">${esc(t('theme'))}</p>${segment('theme', prefs.theme, [['system', t('automatic')], ['light', t('light')], ['dark', t('dark')]], t('theme'))}
         <p class="lb over">${esc(t('colour'))}</p><div class="hue" role="group" aria-label="${esc(t('colour'))}">${HUES.map(([h, n]) => `<button data-a="hue" data-v="${h}" aria-label="${esc(t(n))}" aria-pressed="${prefs.hue === h}"></button>`).join('')}</div></div>
@@ -493,6 +501,8 @@ const actions = {
   theme: (v) => (setPref('theme', v), draw()),
   hue: (v) => (setPref('hue', +v), draw()),
   clock: (v) => (setPref('clock', v), draw()),
+  shape: (v) => (setPref('shape', v), draw()),
+  fit: (v) => (setPref('fit', v), draw()),
   edit: (v) => editCamera(cameras.find((c) => c.id === v)),
   close: closeDialog,
   grip: () => {

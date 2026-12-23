@@ -135,3 +135,9 @@ button[aria-busy=true]{opacity:.6;pointer-events:none}
 .cam.drag{background:var(--sec);color:var(--onsec);border-radius:28px;position:relative;z-index:2;box-shadow:0 6px 18px #0004;user-select:none}.drag .grip{cursor:grabbing}
 .t-places{margin-top:28px}.row.gap{justify-content:space-between}
 @container (max-width:620px){.s-cams .t-places,.s-places .t-cams,.s-places .t-gen,.s-gen .t-cams,.s-gen .t-places,.s-places h2,.end.places .fab{display:none}.t-places{margin-top:0}}
+/* --shape is width / height of every picture; fit-* says what to do with cameras of another shape */
+.pic{aspect-ratio:var(--shape)}.pic video{object-fit:contain}.pic video.near,.fit-crop .pic video{object-fit:cover}.fit-stretch .pic video{object-fit:fill}
+.big{height:auto;width:min(100%,calc(62vh*var(--shape)));margin-inline:auto}
+.big:fullscreen{width:100vw;height:100vh;aspect-ratio:auto}
+.big:fullscreen video{margin:auto;width:min(100vw,calc(100vh*var(--shape)));height:min(100vh,calc(100vw/var(--shape)))}
+@container (max-width:620px){.big{height:auto}}

@@ -10,7 +10,7 @@ CAMERA = json.dumps({
     "streams": {"two": "exec:ffmpeg -hide_banner -loglevel error -re -f lavfi -i testsrc2=size=1280x720:rate=10 "
                        "-f lavfi -i sine -c:v libx264 -preset ultrafast -tune zerolatency -g 10 -pix_fmt yuv420p "
                        "-c:a aac -rtsp_transport tcp -f rtsp {output}",
-                "one": "exec:ffmpeg -hide_banner -loglevel error -re -f lavfi -i testsrc=size=640x360:rate=10 "
+                "one": "exec:ffmpeg -hide_banner -loglevel error -re -f lavfi -i testsrc=size=640x480:rate=10 "
                        "-f lavfi -i sine -c:v libx264 -preset ultrafast -tune zerolatency -g 10 -pix_fmt yuv420p "
                        "-c:a aac -rtsp_transport tcp -f rtsp {output}"},
 })
@@ -116,6 +116,27 @@ def browser():
         shot("grid")
         clocks = [int(x[11:13]) for x in page.locator(".grid .ck").all_inner_texts()]
         assert (clocks[1] - clocks[0]) % 24 in (7, 8), clocks  # Tokyo and Madrid
+
+        # "Pretend" is 4:3 and "Garden" 16:9. Try every shape and fit, in the grid and alone.
+        look = """s => { const p = document.querySelector(s), r = p.getBoundingClientRect();
+            return [Math.round(r.width / r.height * 100) / 100, getComputedStyle(p.querySelector('video')).objectFit] }"""
+        for shape, fit, grid, alone in [("4:3", "crop", [1.33, "cover"], [1.33, "cover"]),
+                                        ("16:9", "stretch", [1.78, "fill"], [1.78, "fill"]),
+                                        ("16:9", "whole", [1.78, "contain"], [1.33, "contain"])]:
+            page.click("nav [data-v=settings]")
+            page.click(f"[data-a=shape][data-v='{shape}']")
+            page.click(f"[data-a=fit][data-v={fit}]")
+            page.click("nav [data-v=live]")
+            page.wait_for_function(playing, timeout=30_000)
+            assert page.evaluate(look, ".grid .pic") == grid, (shape, fit, page.evaluate(look, ".grid .pic"))
+            shot(f"shape-{fit}")
+            page.click(".grid .pic >> nth=0")
+            page.wait_for_function(playing, timeout=30_000)
+            assert page.evaluate(look, "#big") == alone, (shape, fit, page.evaluate(look, "#big"))
+            shot(f"shape-{fit}-alone")
+            page.click("[data-a=go][data-v=live]")
+        page.wait_for_function(playing, timeout=30_000)
+
         page.click(".grid .pic >> nth=1")
         page.wait_for_function(playing, timeout=30_000)
         page.click("[data-a=sound]")
