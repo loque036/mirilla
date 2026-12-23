@@ -133,8 +133,8 @@ button[aria-busy=true]{opacity:.6;pointer-events:none}
 .cam .two-col{grid-template-columns:minmax(0,1fr) auto}
 .grip{flex:none;width:52px;padding:0;color:var(--soft);cursor:grab;touch-action:none}.grip+.open{padding-left:2px}
 .cam.drag{background:var(--sec);color:var(--onsec);border-radius:28px;position:relative;z-index:2;box-shadow:0 6px 18px #0004;user-select:none}.drag .grip{cursor:grabbing}
-.t-places{margin-top:28px}.row.gap{justify-content:space-between}
-@container (max-width:620px){.s-cams .t-places,.s-places .t-cams,.s-places .t-gen,.s-gen .t-cams,.s-gen .t-places,.s-places h2,.end.places .fab{display:none}.t-places{margin-top:0}}
+.t-more{margin-top:28px}.solo{max-width:480px}#dlg .sw input:checked{background-color:var(--blue)}#userPlaces .sw{margin-bottom:0}#userPlaces{margin-bottom:20px}.row.gap{justify-content:space-between}
+@container (max-width:620px){.s-cams>.t-gen,.s-places>.t-gen,.s-users>.t-gen,.s-cams .t-more,.s-places .t-cams,.s-places .t-users,.s-users .t-cams,.s-users .t-places,.s-gen>div:first-child,.s-places h2,.s-users h2,.end.places .fab,.end.users .fab{display:none}.t-more{margin-top:0}.stab{width:100%}.stab .seg{display:flex}.stab .seg button{flex:1 1 auto;padding:0 6px}}
 /* --shape is the picture's width / height; fit-* says how a camera gets into a shape that isn't its own */
 :root{--shape:1.7778}.grid{align-items:start}
 .pic{aspect-ratio:var(--shape)}.pic video{object-fit:contain}.pic video.near,.pic.fit-crop video{object-fit:cover}.pic.fit-stretch video{object-fit:fill}

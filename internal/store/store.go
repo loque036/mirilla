@@ -27,6 +27,8 @@ var (
 	ErrSetupDone = errors.New("setup_done")
 	ErrNameTaken = errors.New("name_taken")
 	ErrOrder     = errors.New("order_changed")
+	ErrUserTaken = errors.New("user_taken")
+	ErrLastAdmin = errors.New("last_admin")
 )
 
 // Camera is one camera. Addresses never contain the login; it is kept apart so
@@ -71,11 +73,43 @@ type Info struct {
 }
 
 type User struct {
+	ID    string          `json:"id"`
 	Name  string          `json:"name"`
 	Salt  string          `json:"salt"`
 	Hash  string          `json:"hash"`
 	Admin bool            `json:"admin"`
 	Prefs json.RawMessage `json:"prefs,omitempty"`
+	// Limited users only see cameras in Places. Admins see everything.
+	Limited bool     `json:"limited,omitempty"`
+	Places  []string `json:"places,omitempty"`
+}
+
+// MaySee tells whether a user may watch a camera. A limited user never sees a
+// camera without a place.
+func (u User) MaySee(c Camera) bool {
+	return u.Admin || !u.Limited || (c.PlaceID != "" && slices.Contains(u.Places, c.PlaceID))
+}
+
+// Lang is the language chosen for a user, "auto" when it follows the device.
+func (u User) Lang() string {
+	var p struct{ Lang string }
+	if json.Unmarshal(u.Prefs, &p) != nil || p.Lang == "" {
+		return "auto"
+	}
+	return p.Lang
+}
+
+func (u *User) setLang(lang string) error {
+	p := map[string]any{}
+	if len(u.Prefs) > 0 {
+		if err := json.Unmarshal(u.Prefs, &p); err != nil || p == nil {
+			p = map[string]any{}
+		}
+	}
+	p["lang"] = lang
+	b, err := json.Marshal(p)
+	u.Prefs = b
+	return err
 }
 
 type session struct {
@@ -114,7 +148,14 @@ func Open(dir string) (*Store, error) {
 	if s.d.Sessions == nil {
 		s.d.Sessions = map[string]session{}
 	}
-	if s.convertPlaces() {
+	changed := s.convertPlaces()
+	for i := range s.d.Users {
+		if s.d.Users[i].ID == "" {
+			s.d.Users[i].ID = "user_" + random(6)
+			changed = true
+		}
+	}
+	if changed {
 		if err := s.save(); err != nil {
 			return nil, err
 		}
@@ -223,7 +264,7 @@ func (s *Store) Setup(name, password string) error {
 	if len(s.d.Users) > 0 {
 		return ErrSetupDone
 	}
-	s.d.Users = []User{{Name: name, Salt: salt, Hash: h, Admin: true}}
+	s.d.Users = []User{{ID: "user_" + random(6), Name: name, Salt: salt, Hash: h, Admin: true}}
 	return s.save()
 }
 
@@ -246,6 +287,10 @@ func (s *Store) Login(name, password string) (string, bool, error) {
 	token := random(32)
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// The user may have been changed or removed while the password was checked.
+	if !slices.ContainsFunc(s.d.Users, func(x User) bool { return x.ID == u.ID && x.Name == u.Name && x.Hash == u.Hash }) {
+		return "", false, nil
+	}
 	now := time.Now()
 	for k, v := range s.d.Sessions {
 		if now.After(v.Expires) {
@@ -414,5 +459,151 @@ func (s *Store) DeletePlace(id string) error {
 			s.d.Cameras[j].PlaceID = ""
 		}
 	}
+	for j := range s.d.Users {
+		u := &s.d.Users[j]
+		u.Places = slices.DeleteFunc(slices.Clone(u.Places), func(p string) bool { return p == id })
+	}
 	return s.save()
+}
+
+func (s *Store) Users() []User {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.d.Users)
+}
+
+// UserForm is what an admin fills in about a user.
+type UserForm struct {
+	ID, Name, Password, Lang string
+	Admin, Limited           bool
+	Places                   []string
+}
+
+// SaveUser adds a user without an ID, or changes the one with the same ID. An
+// empty password keeps the current one. A new password ends the user's sessions,
+// except the one keepToken belongs to.
+func (s *Store) SaveUser(f UserForm, keepToken string) (User, error) {
+	salt, hashed := "", ""
+	if f.Password != "" {
+		salt = random(16)
+		hashed = hash(f.Password, salt)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if slices.ContainsFunc(s.d.Users, func(u User) bool { return u.ID != f.ID && strings.EqualFold(u.Name, f.Name) }) {
+		return User{}, ErrUserTaken
+	}
+	var u User
+	i := -1
+	if f.ID != "" {
+		if i = s.userByID(f.ID); i < 0 {
+			return User{}, ErrNotFound
+		}
+		u = s.d.Users[i]
+		if u.Admin && !f.Admin && s.admins() == 1 {
+			return User{}, ErrLastAdmin
+		}
+	} else {
+		u.ID = "user_" + random(6)
+	}
+	oldName := u.Name
+	u.Name, u.Admin, u.Limited, u.Places = f.Name, f.Admin, false, nil
+	if f.Limited && !f.Admin {
+		u.Limited = true
+		for _, id := range f.Places {
+			if s.placeByID(id) >= 0 && !slices.Contains(u.Places, id) {
+				u.Places = append(u.Places, id)
+			}
+		}
+	}
+	if err := u.setLang(f.Lang); err != nil {
+		return User{}, err
+	}
+	if hashed != "" {
+		u.Salt, u.Hash = salt, hashed
+	}
+	if i < 0 {
+		s.d.Users = append(s.d.Users, u)
+		return u, s.save()
+	}
+	s.d.Users[i] = u
+	keep := tokenKey(keepToken)
+	for k, v := range s.d.Sessions {
+		if v.User != oldName {
+			continue
+		}
+		if hashed != "" && k != keep {
+			delete(s.d.Sessions, k)
+			continue
+		}
+		v.User = u.Name
+		s.d.Sessions[k] = v
+	}
+	return u, s.save()
+}
+
+// SetPassword changes a user's own password, if they know the current one, and
+// ends their other sessions.
+func (s *Store) SetPassword(id, old, password, keepToken string) (bool, error) {
+	s.mu.Lock()
+	i := s.userByID(id)
+	if i < 0 {
+		s.mu.Unlock()
+		return false, ErrNotFound
+	}
+	u := s.d.Users[i]
+	s.mu.Unlock()
+	if subtle.ConstantTimeCompare([]byte(hash(old, u.Salt)), []byte(u.Hash)) != 1 {
+		return false, nil
+	}
+	salt := random(16)
+	hashed := hash(password, salt)
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if i = s.userByID(id); i < 0 || s.d.Users[i].Hash != u.Hash {
+		return false, nil
+	}
+	s.d.Users[i].Salt, s.d.Users[i].Hash = salt, hashed
+	keep := tokenKey(keepToken)
+	for k, v := range s.d.Sessions {
+		if v.User == s.d.Users[i].Name && k != keep {
+			delete(s.d.Sessions, k)
+		}
+	}
+	return true, s.save()
+}
+
+func (s *Store) DeleteUser(id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	i := s.userByID(id)
+	if i < 0 {
+		return ErrNotFound
+	}
+	u := s.d.Users[i]
+	if u.Admin && s.admins() == 1 {
+		return ErrLastAdmin
+	}
+	s.d.Users = slices.Delete(s.d.Users, i, i+1)
+	for k, v := range s.d.Sessions {
+		if v.User == u.Name {
+			delete(s.d.Sessions, k)
+		}
+	}
+	return s.save()
+}
+
+func (s *Store) userByID(id string) int {
+	return slices.IndexFunc(s.d.Users, func(u User) bool { return u.ID == id })
+}
+
+func (s *Store) admins() int {
+	n := 0
+	for _, u := range s.d.Users {
+		if u.Admin {
+			n++
+		}
+	}
+	return n
 }

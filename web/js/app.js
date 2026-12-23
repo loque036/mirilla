@@ -28,6 +28,7 @@ let me = null;
 let prefs = { ...DEFAULTS };
 let cameras = [];
 let places = [];
+let users = []; // only for people who can change settings
 let clockShift = 0; // server time minus this device's time
 let place = '';
 let tab = 'cams';
@@ -86,6 +87,8 @@ async function loadCameras() {
   clockShift = d.now - Date.now();
   cameras = d.cameras;
   places = d.places;
+  users = d.users || [];
+  if (me) me.admin = d.admin;
 }
 
 const placeOf = (c) => places.find((p) => p.id === c.placeId);
@@ -282,21 +285,24 @@ const HUES = [[265, 'blue'], [195, 'teal'], [310, 'violet'], [5, 'rose']];
 
 function drawSettings() {
   main.innerHTML = `<div class="head"><h1>${esc(t('settings'))}</h1>
-    <span class="stab">${segment('tab', tab, [['cams', t('cameras')], ['places', t('places')], ['gen', t('general')]], t('settings'))}</span>
+    ${me.admin ? `<span class="stab">${segment('tab', tab, [['cams', t('cameras')], ['places', t('places')], ['users', t('users')], ['gen', t('general')]], t('settings'))}</span>` : ''}
     <div class="end ${tab}">${me.admin ? `<button class="fab" data-a="edit" data-v="">${ICONS.plus}${esc(t('add_camera'))}</button>` : ''}</div></div>
-    <div class="two s-${tab}"><div>
+    <div class="${me.admin ? `two s-${tab}` : 'solo'}">${!me.admin ? '' : `<div>
       <section class="t-cams"><h2 class="gap">${esc(t('cameras'))}</h2><div class="cams" id="order">${cameras
         .map((c) => `<div class="cam" data-id="${c.id}">${me.admin && cameras.length > 1 ? `<button class="grip" data-a="grip" data-v="${c.id}" aria-label="${esc(t('move_camera', { name: c.name }))}">${ICONS.grip}</button>` : ''}<button class="open" ${me.admin ? '' : 'disabled'} data-a="edit" data-v="${c.id}"><span class="dot ${c.online ? '' : 'no'}"></span><span><b>${esc(c.name)}</b><br><span class="soft sm">${esc([placeOf(c)?.name, c.online ? streamText(c.info) : t('offline_title')].filter(Boolean).join(' · '))}</span></span>${me.admin ? ICONS.next : ''}</button></div>`)
         .join('') || `<p class="soft">${esc(t('empty_title'))}</p>`}</div></section>
-      <section class="t-places"><div class="row gap"><h2>${esc(t('places'))}</h2>${me.admin ? `<button class="btn push" data-a="editPlace" data-v="">${ICONS.plus}${esc(t('add_place'))}</button>` : ''}</div><div class="cams">${places
+      <section class="t-places t-more"><div class="row gap"><h2>${esc(t('places'))}</h2>${me.admin ? `<button class="btn push" data-a="editPlace" data-v="">${ICONS.plus}${esc(t('add_place'))}</button>` : ''}</div><div class="cams">${places
         .map((p) => `<div class="cam"><button class="open two-col" ${me.admin ? '' : 'disabled'} data-a="editPlace" data-v="${p.id}"><span><b>${esc(p.name)}</b><br><span class="soft sm">${esc(`${zoneName(p.tz)} · ${t('camera_count', { n: cameras.filter((c) => c.placeId === p.id).length })}`)}</span></span>${me.admin ? ICONS.next : ''}</button></div>`)
-        .join('') || `<p class="soft">${esc(t('no_places'))}</p>`}</div></section></div>
+        .join('') || `<p class="soft">${esc(t('no_places'))}</p>`}</div></section>
+      <section class="t-users t-more"><div class="row gap"><h2>${esc(t('users'))}</h2><button class="btn push" data-a="editUser" data-v="">${ICONS.plus}${esc(t('add_user'))}</button></div><div class="cams">${users
+        .map((u) => `<div class="cam"><button class="open two-col" data-a="editUser" data-v="${u.id}"><span><b>${esc(u.name)}</b>${u.name === me.name ? ` <span class="soft">(${esc(t('you'))})</span>` : ''}<br><span class="soft sm">${esc(userAccess(u))}</span></span>${ICONS.next}</button></div>`)
+        .join('')}</div></section></div>`}
     <section class="t-gen">
       <div class="card"><h2>${esc(t('clock'))}</h2>${segment('clock', prefs.clock, [['left', t('left')], ['right', t('right')], ['off', t('off')]], t('clock'))}<p class="soft sm under">${esc(t('clock_note'))}</p></div>
       <div class="card"><h2>${esc(t('appearance'))}</h2><p class="lb">${esc(t('theme'))}</p>${segment('theme', prefs.theme, [['system', t('automatic')], ['light', t('light')], ['dark', t('dark')]], t('theme'))}
         <p class="lb over">${esc(t('colour'))}</p><div class="hue" role="group" aria-label="${esc(t('colour'))}">${HUES.map(([h, n]) => `<button data-a="hue" data-v="${h}" aria-label="${esc(t(n))}" aria-pressed="${prefs.hue === h}"></button>`).join('')}</div></div>
-      <div class="card"><h2>${esc(t('language'))}</h2><select id="lang" aria-label="${esc(t('language'))}"><option value="auto">${esc(t('same_language'))}</option>${Object.entries(LANGUAGES).map(([k, n]) => `<option value="${k}">${n}</option>`).join('')}</select><p class="soft sm under">${esc(t('personal_note'))}</p></div>
-      <div class="card"><h2>${esc(me.name)}</h2><button class="btn" data-a="logout">${esc(t('log_out'))}</button></div>
+      <div class="card"><h2>${esc(t('language'))}</h2><select id="lang" aria-label="${esc(t('language'))}">${languageOptions(prefs.lang)}</select><p class="soft sm under">${esc(t('personal_note'))}</p></div>
+      <div class="card"><h2>${esc(me.name)}</h2><div class="row"><button class="btn" data-a="password">${esc(t('change_password'))}</button><button class="btn" data-a="logout">${esc(t('log_out'))}</button></div></div>
     </section></div>`;
   $('#lang').value = prefs.lang;
   $$('.hue button').forEach((b) => b.style.setProperty('--c', b.dataset.v));
@@ -352,6 +358,48 @@ function editPlace(p) {
     <div class="err" role="alert"></div>
     <div class="acts">${p ? `<button type="button" class="btn danger pushed" data-a="removePlace" data-v="${p.id}">${esc(t('remove'))}</button>` : ''}
     <button type="button" class="btn" data-a="close">${esc(t('cancel'))}</button><button class="btn pri">${esc(t('save'))}</button></div></form>`);
+}
+
+/* users */
+
+function userAccess(u) {
+  if (u.admin) return t('can_configure');
+  if (!u.limited) return t('all_cameras');
+  return places.filter((p) => u.places.includes(p.id)).map((p) => p.name).join(', ') || t('nothing_visible');
+}
+
+const languageOptions = (now) =>
+  `<option value="auto">${esc(t('same_language'))}</option>${Object.entries(LANGUAGES).map(([k, n]) => `<option value="${k}" ${k === now ? 'selected' : ''}>${n}</option>`).join('')}`;
+
+function editUser(u) {
+  const own = u?.name === me.name;
+  dialog(`<form id="user" data-id="${u?.id || ''}"><h2 id="dt">${esc(u ? u.name : t('add_user'))}</h2>
+    <label class="f">${esc(t('user_name'))}<input type="text" name="name" value="${esc(u?.name)}" required maxlength="60" autocomplete="off" autocapitalize="none" spellcheck="false"></label>
+    <label class="f">${esc(t('password'))}<input type="password" name="password" autocomplete="new-password" minlength="8" maxlength="200" ${u ? 'placeholder="••••••••"' : 'required'}><small>${esc(t(u ? 'password_kept' : 'password_note'))}</small></label>
+    <label class="f">${esc(t('language'))}<select name="lang">${languageOptions(u?.lang)}</select></label>
+    <label class="sw"><span>${esc(t('can_configure'))}<small>${esc(t('can_configure_note'))}</small></span><input type="checkbox" name="admin" ${u?.admin ? 'checked' : ''}></label>
+    <div id="access"><label class="f">${esc(t('can_see'))}<select name="limited"><option value="">${esc(t('all_cameras'))}</option>${places.length || u?.limited ? `<option value="yes" ${u?.limited ? 'selected' : ''}>${esc(t('some_places'))}</option>` : ''}</select></label>
+    <div id="userPlaces" role="group" aria-label="${esc(t('places'))}">${places.map((p) => `<label class="sw"><span>${esc(p.name)}</span><input type="checkbox" name="places" value="${p.id}" ${u?.places.includes(p.id) ? 'checked' : ''}></label>`).join('')}<p class="soft sm">${esc(t('some_places_note'))}</p></div></div>
+    <div class="err" role="alert"></div>
+    <div class="acts">${u && !own ? `<button type="button" class="btn danger pushed" data-a="removeUser" data-v="${u.id}">${esc(t('remove'))}</button>` : ''}
+    <button type="button" class="btn" data-a="close">${esc(t('cancel'))}</button><button class="btn pri">${esc(t('save'))}</button></div></form>`);
+  accessChosen();
+}
+
+function accessChosen() {
+  const { admin, limited } = $('#user').elements;
+  $('#access').hidden = admin.checked;
+  $('#userPlaces').hidden = !limited.value;
+}
+
+function editPassword() {
+  dialog(`<form id="password"><h2 id="dt">${esc(t('change_password'))}</h2>
+    <input type="text" name="username" value="${esc(me.name)}" autocomplete="username" hidden>
+    <label class="f">${esc(t('old_password'))}<input type="password" name="old" autocomplete="current-password" required maxlength="200"></label>
+    <label class="f">${esc(t('new_password'))}<input type="password" name="password" autocomplete="new-password" required minlength="8" maxlength="200"><small>${esc(t('password_note'))}</small></label>
+    <div class="err" role="alert"></div>
+    <div class="acts"><button type="button" class="btn" data-a="close">${esc(t('cancel'))}</button><button class="btn pri">${esc(t('save'))}</button></div></form>`);
+  $('#password [name=old]').focus();
 }
 
 /* changing the order of cameras: drag the handle, or focus it and use the arrow keys */
@@ -523,9 +571,24 @@ const actions = {
   editPlace: (v) => editPlace(places.find((p) => p.id === v)),
   removePlace: (v) => {
     const p = places.find((x) => x.id === v);
+    const alone = users.filter((u) => u.limited && u.places.join() === v).map((u) => u.name).join(', ');
     closeDialog();
-    dialog(`<h2 id="dt">${esc(t('remove_title', { name: p.name }))}</h2><p>${esc(t('remove_place_text'))}</p>
+    dialog(`<h2 id="dt">${esc(t('remove_title', { name: p.name }))}</h2><p>${esc(t('remove_place_text'))}</p>${alone ? `<p class="over">${esc(t('remove_place_users', { names: alone }))}</p>` : ''}
       <div class="acts"><button class="btn" data-a="close">${esc(t('cancel'))}</button><button class="btn danger" data-a="removePlaceNow" data-v="${v}">${esc(t('remove'))}</button></div>`);
+  },
+  editUser: (v) => editUser(users.find((u) => u.id === v)),
+  password: editPassword,
+  removeUser: (v) => {
+    const u = users.find((x) => x.id === v);
+    closeDialog();
+    dialog(`<h2 id="dt">${esc(t('remove_title', { name: u.name }))}</h2><p>${esc(t('remove_user_text'))}</p>
+      <div class="acts"><button class="btn" data-a="close">${esc(t('cancel'))}</button><button class="btn danger" data-a="removeUserNow" data-v="${v}">${esc(t('remove'))}</button></div>`);
+  },
+  removeUserNow: async (v) => {
+    await api('DELETE', 'users/' + v);
+    closeDialog();
+    await loadCameras();
+    draw();
   },
   removePlaceNow: async (v) => {
     await api('DELETE', 'places/' + v);
@@ -616,6 +679,25 @@ document.addEventListener('submit', (e) => {
       closeDialog();
       draw();
     });
+  } else if (form.id === 'user') {
+    const id = form.dataset.id;
+    const own = users.find((u) => u.id === id)?.name === me.name;
+    busy(form, button, async (f) => {
+      const chosen = new FormData(form).getAll('places');
+      await api(id ? 'PUT' : 'POST', id ? 'users/' + id : 'users', {
+        name: f.name, password: f.password, lang: f.lang, admin: !!f.admin, limited: !!f.limited, places: f.limited ? chosen : [],
+      });
+      closeDialog();
+      if (own) return start(); // the name, language or rights on this page may have changed
+      await loadCameras();
+      draw();
+    });
+  } else if (form.id === 'password') {
+    busy(form, button, async (f) => {
+      await api('PUT', 'password', { old: f.old, password: f.password });
+      closeDialog();
+      toast(t('password_changed'));
+    });
   } else if (form.id === 'place') {
     const id = form.dataset.id;
     busy(form, button, async (f) => {
@@ -629,6 +711,7 @@ document.addEventListener('submit', (e) => {
 
 document.addEventListener('change', async (e) => {
   if (e.target.name === 'placeId') return placeChosen();
+  if (e.target.name === 'admin' || e.target.name === 'limited') return accessChosen();
   if (e.target.name === 'shape' || e.target.name === 'fit') return shapeChosen();
   if (e.target.id !== 'lang') return;
   setPref('lang', e.target.value);
@@ -651,11 +734,15 @@ window.addEventListener('hashchange', () => {
 setInterval(tick, 1000);
 setInterval(async () => {
   if (!me || document.hidden) return;
+  const known = () => [me?.admin, ...cameras.map((c) => c.id)].join();
+  const before = known();
   try {
     await loadCameras();
   } catch {
     return; // the players show their own state; try again next time
   }
+  // Somebody gave or took access, or added or removed a camera.
+  if (known() !== before && $('#dlg').hidden) return draw();
   count();
   $$('.pic[data-state]').forEach((box) => {
     const c = box.id === 'big' ? route().camera : cameras.find((x) => x.id === box.dataset.v);

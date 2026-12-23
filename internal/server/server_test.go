@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/loque036/mirilla/internal/media"
 	"github.com/loque036/mirilla/internal/store"
@@ -68,7 +69,7 @@ type m = map[string]string
 
 func TestLoginIsNeeded(t *testing.T) {
 	c, _, _ := start(t)
-	for _, x := range [][2]string{{"GET", "/api/cameras"}, {"POST", "/api/cameras"}, {"POST", "/api/test"}, {"PUT", "/api/prefs"}, {"GET", "/api/live/x/main"}, {"DELETE", "/api/cameras/x"}, {"PUT", "/api/order"}, {"POST", "/api/places"}, {"PUT", "/api/places/x"}, {"DELETE", "/api/places/x"}} {
+	for _, x := range [][2]string{{"GET", "/api/cameras"}, {"POST", "/api/cameras"}, {"POST", "/api/test"}, {"PUT", "/api/prefs"}, {"GET", "/api/live/x/main"}, {"DELETE", "/api/cameras/x"}, {"PUT", "/api/order"}, {"POST", "/api/places"}, {"PUT", "/api/places/x"}, {"PUT", "/api/password"}, {"POST", "/api/users"}, {"PUT", "/api/users/x"}, {"DELETE", "/api/users/x"}, {"DELETE", "/api/places/x"}} {
 		c.do(x[0], x[1], m{}, 401)
 	}
 	c.do("POST", "/api/setup", m{"name": "ana", "password": "short"}, 400)
@@ -194,4 +195,91 @@ func TestPlaces(t *testing.T) {
 	c.do("PUT", "/api/order", map[string][]string{"cameras": {}}, 409)
 	c.do("DELETE", "/api/places/"+place, nil, 200)
 	c.do("DELETE", "/api/places/"+place, nil, 404)
+}
+
+func TestUsersSeeOnlyTheirPlaces(t *testing.T) {
+	ana, s, _ := start(t)
+	ana.do("POST", "/api/setup", m{"name": "ana", "password": "long enough"}, 200)
+	add := func(name, place string) (id, placeID string) {
+		c := ana.do("POST", "/api/cameras", m{"name": name, "newPlace": place, "tz": "UTC", "main": "rtsp://u:secret@10.0.0.5/1"}, 200)
+		return c["id"].(string), c["placeId"].(string)
+	}
+	home, homePlace := add("Home cam", "Home")
+	away, awayPlace := add("Away cam", "Away")
+	loose, _ := add("Loose cam", "")
+
+	type form = map[string]any
+	ana.do("POST", "/api/users", form{"name": "bob", "password": "short", "lang": "es"}, 400)
+	ana.do("POST", "/api/users", form{"name": "bob", "password": "bobs password", "lang": "es", "limited": true}, 400)
+	ana.do("POST", "/api/users", form{"name": "Ana", "password": "bobs password", "lang": "es"}, 409)
+	made := ana.do("POST", "/api/users", form{"name": "bob", "password": "bobs password", "lang": "es", "limited": true, "places": []string{homePlace}}, 200)
+	bobID := made["id"].(string)
+
+	jar, _ := cookiejar.New(nil)
+	bob := &client{t, &http.Client{Jar: jar}, ana.base}
+	bob.do("POST", "/api/login", m{"name": "bob", "password": "bobs password"}, 200)
+	got := bob.do("GET", "/api/cameras", nil, 200)
+	b, _ := json.Marshal(got)
+	if len(got["cameras"].([]any)) != 1 || len(got["places"].([]any)) != 1 || got["users"] != nil || strings.Contains(string(b), "Away") || strings.Contains(string(b), "rtsp") {
+		t.Fatalf("bob sees %s", b)
+	}
+	if b, _ := json.Marshal(ana.do("GET", "/api/cameras", nil, 200)); strings.Contains(strings.ToLower(string(b)), "hash") || strings.Contains(string(b), "salt") {
+		t.Fatal("password data reached the browser")
+	}
+
+	// Asking directly doesn't help.
+	for _, id := range []string{away, loose, "nope"} {
+		bob.do("GET", "/api/live/"+id+"/main", nil, 404)
+	}
+	for _, x := range [][2]string{{"POST", "/api/users"}, {"PUT", "/api/users/" + bobID}, {"DELETE", "/api/users/" + bobID}, {"POST", "/api/cameras"}, {"PUT", "/api/cameras/" + home}, {"DELETE", "/api/cameras/" + home}, {"POST", "/api/test"}, {"PUT", "/api/order"}, {"POST", "/api/places"}, {"DELETE", "/api/places/" + homePlace}} {
+		bob.do(x[0], x[1], form{"admin": true}, 403)
+	}
+
+	// Losing access ends the video that is already playing.
+	s.live = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(200)
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	})
+	watching := func() chan bool {
+		res, err := bob.Get(bob.base + "/api/live/" + home + "/main")
+		if err != nil || res.StatusCode != 200 {
+			t.Fatalf("bob can't watch: %v %v", res, err)
+		}
+		done := make(chan bool)
+		go func() {
+			res.Body.Read(make([]byte, 1))
+			res.Body.Close()
+			close(done)
+		}()
+		return done
+	}
+	ends := func(what string, done chan bool) {
+		t.Helper()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("still watching after %s", what)
+		}
+	}
+	done := watching()
+	ana.do("PUT", "/api/users/"+bobID, form{"name": "bob", "lang": "es", "limited": true, "places": []string{homePlace, awayPlace}}, 200)
+	select {
+	case <-done:
+		t.Fatal("video stopped although bob may still watch")
+	case <-time.After(200 * time.Millisecond):
+	}
+	ana.do("PUT", "/api/users/"+bobID, form{"name": "bob", "lang": "es", "limited": true, "places": []string{awayPlace}}, 200)
+	ends("losing the place", done)
+	ana.do("PUT", "/api/users/"+bobID, form{"name": "bob", "lang": "es"}, 200)
+	done = watching()
+
+	bob.do("PUT", "/api/password", m{"old": "wrong", "password": "another one"}, 400)
+	bob.do("PUT", "/api/password", m{"old": "bobs password", "password": "another one"}, 200)
+	bob.do("GET", "/api/cameras", nil, 200)
+	me := ana.do("GET", "/api/cameras", nil, 200)["users"].([]any)[0].(map[string]any)["id"].(string)
+	ana.do("DELETE", "/api/users/"+me, nil, 409)
+	ana.do("DELETE", "/api/users/"+bobID, nil, 200)
+	ends("being removed", done)
+	bob.do("GET", "/api/cameras", nil, 401)
 }

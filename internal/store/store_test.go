@@ -149,3 +149,84 @@ func TestPlacesAndOrder(t *testing.T) {
 		t.Fatalf("order: %+v", c)
 	}
 }
+
+func TestUserChanges(t *testing.T) {
+	s, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Setup("Ana", "correct horse"); err != nil {
+		t.Fatal(err)
+	}
+	ana := s.Users()[0]
+	home, _ := s.SavePlace(Place{Name: "Home", TZ: "UTC"})
+	away, _ := s.SavePlace(Place{Name: "Away", TZ: "UTC"})
+	bob, err := s.SaveUser(UserForm{Name: "Bob", Password: "bobs password", Lang: "es", Limited: true, Places: []string{home.ID, "nope"}}, "")
+	if err != nil || len(bob.Places) != 1 || bob.Lang() != "es" {
+		t.Fatalf("%+v %v", bob, err)
+	}
+	for c, want := range map[Camera]bool{{PlaceID: home.ID}: true, {PlaceID: away.ID}: false, {}: false} {
+		if bob.MaySee(c) != want || !ana.MaySee(c) {
+			t.Errorf("camera in %q: bob %v", c.PlaceID, bob.MaySee(c))
+		}
+	}
+	if _, err := s.SaveUser(UserForm{Name: "bob", Password: "something else"}, ""); err != ErrUserTaken {
+		t.Errorf("same name: %v", err)
+	}
+
+	// Somebody must always be able to change the settings.
+	if _, err := s.SaveUser(UserForm{ID: ana.ID, Name: "Ana"}, ""); err != ErrLastAdmin {
+		t.Errorf("last admin gave up: %v", err)
+	}
+	if err := s.DeleteUser(ana.ID); err != ErrLastAdmin {
+		t.Errorf("last admin removed: %v", err)
+	}
+
+	// A new name keeps the session; a new password ends all but one.
+	one, _, _ := s.Login("Bob", "bobs password")
+	two, _, _ := s.Login("Bob", "bobs password")
+	f := UserForm{ID: bob.ID, Name: "Robert", Lang: "bg", Limited: true, Places: []string{home.ID}}
+	if _, err := s.SaveUser(f, ""); err != nil {
+		t.Fatal(err)
+	}
+	if u, ok := s.Session(one); !ok || u.Name != "Robert" || u.Lang() != "bg" {
+		t.Fatal("session lost by renaming")
+	}
+	if ok, _ := s.SetPassword(bob.ID, "wrong", "new password", one); ok {
+		t.Fatal("password changed without knowing the old one")
+	}
+	if ok, err := s.SetPassword(bob.ID, "bobs password", "new password", one); !ok || err != nil {
+		t.Fatal("own password not changed", err)
+	}
+	if _, ok := s.Session(one); !ok {
+		t.Error("the session that changed the password ended")
+	}
+	if _, ok := s.Session(two); ok {
+		t.Error("another session survived the new password")
+	}
+	f.Password = "given by ana"
+	if _, err := s.SaveUser(f, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := s.Session(one); ok {
+		t.Error("session survived a password reset")
+	}
+
+	// Without their place, limited users see nothing, not everything.
+	if err := s.DeletePlace(home.ID); err != nil {
+		t.Fatal(err)
+	}
+	if u := s.Users()[1]; !u.Limited || len(u.Places) != 0 || u.MaySee(Camera{}) || u.MaySee(Camera{PlaceID: away.ID}) {
+		t.Errorf("after removing the place: %+v", u)
+	}
+	three, ok, _ := s.Login("robert", "given by ana")
+	if !ok {
+		t.Fatal("login failed")
+	}
+	if err := s.DeleteUser(bob.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := s.Session(three); ok {
+		t.Error("removed user still logged in")
+	}
+}

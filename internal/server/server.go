@@ -36,14 +36,21 @@ type Server struct {
 	live    http.Handler
 	limit   limiter
 
-	mu     sync.Mutex
-	online map[string]bool
+	mu      sync.Mutex
+	online  map[string]bool
+	viewers map[*viewer]bool
+}
+
+// viewer is somebody watching live.
+type viewer struct {
+	token, camera string
+	stop          context.CancelFunc
 }
 
 func New(st *store.Store, streams Streams, files fs.FS) *Server {
 	target := &url.URL{Scheme: "http", Host: media.APIAddr}
 	return &Server{
-		store: st, streams: streams, probe: media.Probe, files: files, online: map[string]bool{},
+		store: st, streams: streams, probe: media.Probe, files: files, online: map[string]bool{}, viewers: map[*viewer]bool{},
 		live: &httputil.ReverseProxy{
 			Rewrite:  func(p *httputil.ProxyRequest) { p.SetURL(target) },
 			ErrorLog: slog.NewLogLogger(slog.Default().Handler(), slog.LevelDebug),
@@ -59,6 +66,10 @@ func (s *Server) Handler() http.Handler {
 	m.HandleFunc("POST /api/login", s.login)
 	m.HandleFunc("POST /api/logout", s.logout)
 	m.HandleFunc("PUT /api/prefs", s.user(s.prefs))
+	m.HandleFunc("PUT /api/password", s.user(s.password))
+	m.HandleFunc("POST /api/users", s.admin(s.saveUser))
+	m.HandleFunc("PUT /api/users/{id}", s.admin(s.saveUser))
+	m.HandleFunc("DELETE /api/users/{id}", s.admin(s.deleteUser))
 	m.HandleFunc("GET /api/cameras", s.user(s.cameras))
 	m.HandleFunc("GET /api/live/{id}/{quality}", s.user(s.watch))
 	m.HandleFunc("POST /api/cameras", s.admin(s.saveCamera))
@@ -215,6 +226,7 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 			s.broken(w, "logout", err)
 			return
 		}
+		s.recheck()
 	}
 	setCookie(w, r, "", -1)
 	reply(w, 200, map[string]bool{"ok": true})
@@ -236,6 +248,118 @@ func (s *Server) prefs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reply(w, 200, map[string]bool{"ok": true})
+}
+
+func goodPassword(p string) bool { return len(p) >= 8 && len(p) <= 200 }
+
+func token(r *http.Request) string {
+	c, err := r.Cookie(cookieName)
+	if err != nil {
+		return ""
+	}
+	return c.Value
+}
+
+// password lets people change their own password.
+func (s *Server) password(w http.ResponseWriter, r *http.Request) {
+	var f struct{ Old, Password string }
+	if !read(w, r, &f) {
+		return
+	}
+	if !goodPassword(f.Password) {
+		fail(w, 400, "weak_password")
+		return
+	}
+	if len(f.Old) > 200 || !s.limit.allow() {
+		fail(w, 429, "too_many")
+		return
+	}
+	u, _ := r.Context().Value(userKey{}).(store.User)
+	ok, err := s.store.SetPassword(u.ID, f.Old, f.Password, token(r))
+	if err != nil {
+		s.broken(w, "password", err)
+		return
+	}
+	if !ok {
+		s.limit.failed()
+		fail(w, 400, "wrong_password")
+		return
+	}
+	s.recheck()
+	reply(w, 200, map[string]bool{"ok": true})
+}
+
+// userView is a user without anything secret.
+type userView struct {
+	ID      string   `json:"id"`
+	Name    string   `json:"name"`
+	Lang    string   `json:"lang"`
+	Admin   bool     `json:"admin"`
+	Limited bool     `json:"limited"`
+	Places  []string `json:"places"`
+}
+
+func viewUser(u store.User) userView {
+	return userView{u.ID, u.Name, u.Lang(), u.Admin, u.Limited, append([]string{}, u.Places...)}
+}
+
+func goodLang(l string) bool {
+	return l == "auto" || (len(l) == 2 && strings.Trim(l, "abcdefghijklmnopqrstuvwxyz") == "")
+}
+
+func (s *Server) saveUser(w http.ResponseWriter, r *http.Request) {
+	var f store.UserForm
+	if !read(w, r, &f) {
+		return
+	}
+	f.ID, f.Name = r.PathValue("id"), strings.TrimSpace(f.Name)
+	switch {
+	case f.Name == "" || len(f.Name) > 60:
+		fail(w, 400, "bad_user_name")
+		return
+	case !goodPassword(f.Password) && (f.ID == "" || f.Password != ""):
+		fail(w, 400, "weak_password")
+		return
+	case !goodLang(f.Lang):
+		fail(w, 400, "bad_request")
+		return
+	case f.Limited && !f.Admin && len(f.Places) == 0:
+		fail(w, 400, "choose_place")
+		return
+	}
+	u, err := s.store.SaveUser(f, token(r))
+	if s.userError(w, err) {
+		return
+	}
+	s.recheck()
+	reply(w, 200, viewUser(u))
+}
+
+func (s *Server) deleteUser(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if u, _ := r.Context().Value(userKey{}).(store.User); u.ID == id {
+		fail(w, 409, "own_user")
+		return
+	}
+	if s.userError(w, s.store.DeleteUser(id)) {
+		return
+	}
+	s.recheck()
+	reply(w, 200, map[string]bool{"ok": true})
+}
+
+func (s *Server) userError(w http.ResponseWriter, err error) bool {
+	switch {
+	case err == nil:
+		return false
+	case errors.Is(err, store.ErrUserTaken), errors.Is(err, store.ErrLastAdmin):
+		fail(w, 409, err.Error())
+	case errors.Is(err, store.ErrNotFound):
+		fail(w, 404, "user_not_found")
+	default:
+		s.broken(w, "save user", err)
+	}
+	return true
 }
 
 // limiter slows down password guessing: after 10 wrong tries, wait a minute.
@@ -294,13 +418,25 @@ func (s *Server) cameras(w http.ResponseWriter, r *http.Request) {
 	u, _ := r.Context().Value(userKey{}).(store.User)
 	out := []cameraView{}
 	for _, c := range s.store.Cameras() {
-		out = append(out, s.view(c, u.Admin))
+		if u.MaySee(c) {
+			out = append(out, s.view(c, u.Admin))
+		}
 	}
-	places := s.store.Places()
-	if places == nil {
-		places = []store.Place{}
+	places := []store.Place{}
+	for _, p := range s.store.Places() {
+		if u.MaySee(store.Camera{PlaceID: p.ID}) {
+			places = append(places, p)
+		}
 	}
-	reply(w, 200, map[string]any{"now": time.Now().UnixMilli(), "cameras": out, "places": places})
+	all := map[string]any{"now": time.Now().UnixMilli(), "cameras": out, "places": places, "admin": u.Admin}
+	if u.Admin {
+		users := []userView{}
+		for _, x := range s.store.Users() {
+			users = append(users, viewUser(x))
+		}
+		all["users"] = users
+	}
+	reply(w, 200, all)
 }
 
 type cameraForm struct {
@@ -457,6 +593,7 @@ func (s *Server) saveCamera(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	s.recheck() // it may have moved to another place
 	reply(w, 200, s.view(c, true))
 }
 
@@ -472,6 +609,7 @@ func (s *Server) deleteCamera(w http.ResponseWriter, r *http.Request) {
 	if err := s.streams.Remove(id); err != nil {
 		slog.Warn("remove stream", "err", err)
 	}
+	s.recheck()
 	reply(w, 200, map[string]bool{"ok": true})
 }
 
@@ -541,16 +679,54 @@ func (s *Server) deletePlace(w http.ResponseWriter, r *http.Request) {
 		s.broken(w, "delete place", err)
 		return
 	}
+	s.recheck()
 	reply(w, 200, map[string]bool{"ok": true})
 }
 
 /* live */
 
+func (s *Server) mayWatch(token, camera string) bool {
+	u, ok := s.store.Session(token)
+	if !ok {
+		return false
+	}
+	c, ok := s.store.Camera(camera)
+	return ok && u.MaySee(c)
+}
+
+// recheck stops the video of everybody who may no longer watch it. Call it after
+// any change to users, sessions, places or cameras.
+func (s *Server) recheck() {
+	s.mu.Lock()
+	all := make([]*viewer, 0, len(s.viewers))
+	for v := range s.viewers {
+		all = append(all, v)
+	}
+	s.mu.Unlock()
+	for _, v := range all {
+		if !s.mayWatch(v.token, v.camera) {
+			v.stop()
+		}
+	}
+}
+
 // watch hands a viewer's connection to go2rtc. The stream name comes from the
 // saved camera, never from the browser.
 func (s *Server) watch(w http.ResponseWriter, r *http.Request) {
-	c, ok := s.store.Camera(r.PathValue("id"))
-	if !ok {
+	// Listed first and checked after, so that no change can slip in between.
+	ctx, stop := context.WithCancel(r.Context())
+	defer stop()
+	v := &viewer{token: token(r), camera: r.PathValue("id"), stop: stop}
+	s.mu.Lock()
+	s.viewers[v] = true
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		delete(s.viewers, v)
+		s.mu.Unlock()
+	}()
+	c, ok := s.store.Camera(v.camera)
+	if !ok || !s.mayWatch(v.token, v.camera) {
 		fail(w, 404, "not_found")
 		return
 	}
@@ -561,7 +737,7 @@ func (s *Server) watch(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	sub := r.PathValue("quality") == "sub" && c.Sub != ""
-	out := r.Clone(r.Context())
+	out := r.Clone(ctx)
 	out.URL = &url.URL{Path: "/api/ws", RawQuery: url.Values{"src": {media.StreamName(c.ID, sub)}}.Encode()}
 	out.Header.Del("Cookie")
 	out.Header.Del("Origin")
