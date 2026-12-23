@@ -16,7 +16,12 @@ var ErrAddress = errors.New("bad_address")
 // ParseAddress checks a camera address and takes any login out of it. Only
 // RTSP is allowed: go2rtc also understands addresses that run commands.
 func ParseAddress(raw string) (clean, user, pass string, err error) {
-	u, err := url.Parse(strings.TrimSpace(raw))
+	raw = strings.TrimSpace(raw)
+	// go2rtc would fill in ${NAME} from the environment.
+	if strings.ContainsAny(raw, "\r\n") || strings.Contains(raw, "${") {
+		return "", "", "", ErrAddress
+	}
+	u, err := url.Parse(raw)
 	if err != nil || (u.Scheme != "rtsp" && u.Scheme != "rtsps") || u.Hostname() == "" || u.Opaque != "" {
 		return "", "", "", ErrAddress
 	}
@@ -25,12 +30,7 @@ func ParseAddress(raw string) (clean, user, pass string, err error) {
 		pass, _ = u.User.Password()
 	}
 	u.User, u.Fragment, u.RawFragment = nil, "", ""
-	clean = u.String()
-	// go2rtc would fill in ${NAME} from the environment.
-	if strings.ContainsAny(clean, "{}#\r\n") {
-		return "", "", "", ErrAddress
-	}
-	return clean, user, pass, nil
+	return u.String(), user, pass, nil
 }
 
 // Host returns host:port of an address made by ParseAddress.

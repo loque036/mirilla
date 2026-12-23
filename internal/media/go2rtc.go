@@ -7,12 +7,15 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/loque036/mirilla/internal/store"
@@ -49,26 +52,27 @@ func streams(c store.Camera) map[string]string {
 	return m
 }
 
-func (g *Go2rtc) writeConfig() error {
-	all := map[string]string{}
-	for _, c := range g.cameras() {
-		for k, v := range streams(c) {
-			all[k] = v
+// config is written as plain YAML because go2rtc edits this file itself when a
+// camera is added. Leaving out its exec, echo and expr modules means a camera
+// address can never start a program.
+func config(cameras []store.Camera) string {
+	var b strings.Builder
+	b.WriteString("# Written by Mirilla at every start. Changes made here are lost.\n")
+	b.WriteString("app:\n  modules: [api, ws, rtsp, mp4]\n")
+	b.WriteString("api:\n  listen: \"" + APIAddr + "\"\n  origin: \"*\"\n")
+	b.WriteString("rtsp:\n  listen: \"127.0.0.1:8554\"\n")
+	b.WriteString("log:\n  level: warn\n  format: text\n")
+	if len(cameras) > 0 {
+		b.WriteString("streams:\n")
+	}
+	for _, c := range cameras {
+		m := streams(c)
+		for _, name := range slices.Sorted(maps.Keys(m)) {
+			src, _ := json.Marshal(m[name]) // a JSON text is also a YAML text
+			fmt.Fprintf(&b, "  %s:\n    - %s\n", name, src)
 		}
 	}
-	// JSON is valid YAML. Leaving out the exec, echo and expr modules means a
-	// camera address can never start a program.
-	b, err := json.MarshalIndent(map[string]any{
-		"app":     map[string]any{"modules": []string{"api", "ws", "rtsp", "mp4"}},
-		"api":     map[string]any{"listen": APIAddr, "origin": "*"},
-		"rtsp":    map[string]any{"listen": "127.0.0.1:8554"},
-		"log":     map[string]any{"level": "warn", "format": "text"},
-		"streams": all,
-	}, "", " ")
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(g.config, b, 0o600)
+	return b.String()
 }
 
 // Run keeps go2rtc alive until ctx ends.
@@ -93,7 +97,7 @@ func (g *Go2rtc) Run(ctx context.Context) {
 }
 
 func (g *Go2rtc) runOnce(ctx context.Context) error {
-	if err := g.writeConfig(); err != nil {
+	if err := os.WriteFile(g.config, []byte(config(g.cameras())), 0o600); err != nil {
 		return err
 	}
 	cmd := exec.CommandContext(ctx, g.bin, "-config", g.config)
