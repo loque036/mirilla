@@ -333,7 +333,7 @@ func TestRealVideo(t *testing.T) {
 	if n != 4 {
 		t.Fatalf("%d chunks, want 4", n)
 	}
-	writeNote(file, note{true, [][2]int64{{2000, 3000}, {4000, 4500}}})
+	writeNote(file, note{true, [][2]int64{{2000, 3000}, {4000, 9000}, {9500, 9900}}})
 	if err := l.finish(context.Background(), file, "Door", time.UTC); err != nil {
 		t.Fatal(err)
 	}
@@ -363,7 +363,7 @@ func TestRealVideo(t *testing.T) {
 	if err := again.load(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if got := again.Clips("cam_a1", start.Add(-time.Second), start.Add(time.Second)); len(got) != 1 || got[0].Start != clips[0].Start || got[0].File != clips[0].File || got[0].Size != clips[0].Size || !got[0].Always || !reflect.DeepEqual(got[0].Moves, clips[0].Moves) || len(got[0].Moves) != 2 {
+	if got := again.Clips("cam_a1", start.Add(-time.Second), start.Add(time.Second)); len(got) != 1 || got[0].Start != clips[0].Start || got[0].File != clips[0].File || got[0].Size != clips[0].Size || !got[0].Always || !reflect.DeepEqual(got[0].Moves, clips[0].Moves) || len(got[0].Moves) != 2 || got[0].Moves[1] != [2]int64{4000, got[0].Length} {
 		t.Errorf("found again: %+v, was %+v", got, clips)
 	}
 }

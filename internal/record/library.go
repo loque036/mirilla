@@ -509,7 +509,12 @@ func (l *Library) finish(ctx context.Context, file, name string, zone *time.Loca
 			pictureAt = time.Duration(known.Moves[0][0])*time.Millisecond + reaction
 		}
 		if known.Always { // otherwise all of it is there because of movement
-			c.Always, c.Moves = true, known.Moves
+			c.Always = true
+			for _, m := range known.Moves { // a camera may drop out while something moves
+				if m[1] = min(m[1], c.Length); m[0] < m[1] {
+					c.Moves = append(c.Moves, m)
+				}
+			}
 		}
 	}
 	temp := strings.TrimSuffix(file, ".ts") + ".mp4"
