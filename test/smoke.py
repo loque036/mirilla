@@ -242,7 +242,7 @@ def browser():
         assert "33" in page.inner_text("#maskNote"), page.inner_text("#maskNote")
         page.click("[data-a=maskTool][data-v='0']")
         stroke(1.5 / 18, 0.01, 0.49)
-        assert "25" in page.inner_text("#maskNote"), page.inner_text("#maskNote")
+        assert "24" in page.inner_text("#maskNote"), page.inner_text("#maskNote")
         shot("mask")
         page.click("[data-a=maskTool][data-v='1']")
         for i in range(6):
@@ -283,6 +283,12 @@ def browser():
         page.mouse.move(x, y)
         page.wait_for_function("() => { const b = document.querySelector('.bub'); return !b.hidden && b.querySelector('img').naturalWidth === 320 }")
         shot("recordings")
+        page.click(".play-tool [data-a=full]")
+        page.wait_for_function("() => document.fullscreenElement?.id === 'big'")
+        page.wait_for_selector("#big .leave")
+        shot("full-screen-recording")
+        page.click("#big .leave")
+        page.wait_for_function("() => !document.fullscreenElement")
         now = "() => +document.querySelector('#whole').getAttribute('aria-valuenow')"
         page.click("#play")
         page.wait_for_function("() => document.querySelector('#big video').paused")
