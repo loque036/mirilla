@@ -592,14 +592,17 @@ function bindBars() {
     const away = (e) => (at < e.at ? e.at - at : at > e.end ? at - e.end : 0);
     return ownEvents().filter((e) => away(e) <= reach).sort((a, b) => away(a) - away(b))[0];
   };
-  const target = (at) => {
+  const target = (pointed) => {
+    const at = Math.min(pointed, limit());
     const e = near(at);
     return e && (at < e.at || at >= e.end) ? (e.clip.always ? Math.max(e.at - 3000, rec.from) : e.at) : at;
   };
   let looking;
   const look = (e) => {
-    const at = timeAt(e);
-    bub.hidden = !rec.clips || at > limit();
+    let at = timeAt(e);
+    // The latest marks reach a little into the future, being wider than they are long.
+    bub.hidden = !rec.clips || at > limit() + ((rec.to - rec.from) / whole.clientWidth) * 8;
+    at = Math.min(at, limit());
     if (bub.hidden) return;
     const w = whole.clientWidth;
     bub.style.left = `${Math.max(92, Math.min(w - 92, place(e) * w))}px`;
