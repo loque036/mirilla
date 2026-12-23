@@ -172,6 +172,40 @@ def browser():
         print("seconds behind live:", round(late, 2))
         shot("camera")
 
+        # Leaving the live view for a moment keeps the pictures connected.
+        page.click(".head [data-a=go]")
+        page.wait_for_selector(".grid")
+        page.wait_for_function(playing, timeout=30_000)
+        sockets = []
+        page.on("websocket", sockets.append)
+        page.click("nav [data-v=settings]")
+        page.wait_for_selector("#order")
+        time.sleep(4)
+        moving = "async () => { const v = [...document.querySelectorAll('.grid video')], a = v.map((x) => x.currentTime); await new Promise((r) => setTimeout(r, 1500)); return v.length === 2 && v.every((x, i) => x.currentTime > a[i] && x.buffered.end(x.buffered.length - 1) - x.currentTime < 3) }"
+        page.click("nav [data-v=live]")
+        page.wait_for_selector(".grid")
+        assert page.evaluate(playing) and page.evaluate(moving) and not sockets, len(sockets)
+        # Full quality starts with the last picture, and a longer break ends the connection.
+        still = "async (go) => { document.querySelector(go).click(); while (!document.querySelector('#big')) await new Promise((r) => setTimeout(r)); const s = document.querySelector('#big .still'); return !s.hidden && s.width > 100 }"
+        assert page.evaluate(still, ".grid .pic:nth-child(2)"), "no picture while waiting"
+        page.wait_for_function(playing, timeout=30_000)
+        assert page.is_hidden("#big .still") and len(sockets) == 1, len(sockets)
+        page.click(".head [data-a=go]")
+        page.wait_for_selector(".grid")
+        page.wait_for_function(playing, timeout=30_000)
+        page.reload()
+        page.wait_for_function(playing, timeout=30_000)
+        fresh = sockets[1:]
+        assert len(fresh) == 2, len(fresh)
+        page.click("nav [data-v=settings]")
+        time.sleep(33)
+        assert all(s.is_closed() for s in fresh), "still connected after leaving"
+        page.click("nav [data-v=live]")
+        page.wait_for_selector(".grid")
+        page.wait_for_function(playing, timeout=30_000)
+        assert page.evaluate(moving)
+        print("pictures kept while away")
+
         # Recording: only the second camera, which is never still.
         page.click("nav [data-v=recordings]")
         page.wait_for_selector("#clips [data-a=go]")

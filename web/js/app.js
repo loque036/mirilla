@@ -57,7 +57,10 @@ async function api(method, path, body) {
     throw new Error('offline');
   }
   const data = await res.json().catch(() => ({}));
-  if (res.ok) return data;
+  if (res.ok) {
+    if (method !== 'GET' && path.startsWith('cameras')) forget(); // maybe another address
+    return data;
+  }
   if (data.error === 'login_needed' && me) {
     me = null;
     start();
@@ -158,7 +161,7 @@ const alike = (a, b) => Math.abs(a / b - 1) < 0.03;
 const frame = (box, c, shape = shapeOf(c)) => box.style.setProperty('--shape', shape);
 
 const picture = (c, name) => `
-  <video ${alike(ownShape(c), shapeOf(c)) ? 'class="near"' : ''} muted playsinline></video>
+  <video ${alike(ownShape(c), shapeOf(c)) ? 'class="near"' : ''} muted playsinline></video><canvas class="still" hidden></canvas>
   <span class="wait"></span><span class="msg" hidden></span>
   <span class="ck" data-tz="${esc(c.tz)}"></span>
   ${name ? `<span class="nm"><span>${esc(c.name)}</span><span class="tag" ${c.moving ? '' : 'hidden'}>${esc(t('movement'))}</span></span>` : ''}`;
@@ -185,10 +188,39 @@ function showState(box, c) {
   msg.hidden = !text;
   if (text) msg.innerHTML = `${esc(t(text[0]))}<small>${esc(t(text[1]))}</small>`;
   $('.wait', box).hidden = state === 'playing';
+  const last = stills.get(c.id);
+  const still = $('.still', box);
+  still.hidden = !last || !!text || state === 'playing' || Date.now() - last.at > 300_000;
+  if (still.hidden || still.dataset.at === String(last.at)) return;
+  still.dataset.at = last.at;
+  still.width = last.picture.width;
+  still.height = last.picture.height;
+  still.getContext('2d').drawImage(last.picture, 0, 0);
+}
+
+// The last picture of each camera, shown dimmed until the live one is there.
+const stills = new Map();
+function keepStill(video, id) {
+  if (!video.videoWidth || video.readyState < 2) return;
+  const picture = document.createElement('canvas');
+  picture.width = Math.min(640, video.videoWidth);
+  picture.height = Math.round((picture.width * video.videoHeight) / video.videoWidth);
+  picture.getContext('2d').drawImage(video, 0, 0, picture.width, picture.height);
+  stills.set(id, { picture, at: Date.now() });
+}
+
+// Low-resolution players whose page was left. They wait here with their video,
+// still connected for a moment, until a page shows the camera again.
+const parked = new Map();
+function forget() {
+  parked.forEach((p) => p.stop());
+  parked.clear();
+  stills.clear();
 }
 
 function play(box, c, q) {
-  const p = new Player($('video', box), `/api/live/${c.id}/${q}`, (s) => {
+  if (!c.hasSub) q = 'sub'; // the same stream, maybe already here
+  const onState = (s) => {
     if (s === 'unsupported' && q === 'main' && c.hasSub) {
       // For example H.265 on an older tablet: the low-resolution picture still works.
       setTimeout(() => {
@@ -204,7 +236,20 @@ function play(box, c, q) {
     box.dataset.state = s;
     showState(box, c);
     count();
-  });
+  };
+  const video = $('video', box);
+  let p = q === 'sub' && parked.get(c.id);
+  if (p) {
+    parked.delete(c.id);
+    p.video.className = video.className;
+    video.replaceWith(p.video);
+    p.onState = onState;
+    if (p.state) onState(p.state);
+    p.show(true);
+  } else {
+    p = new Player(video, `/api/live/${c.id}/${q}`, onState, () => keepStill(video, c.id));
+    if (q === 'sub') p.camera = c.id;
+  }
   players.push(p);
   return p;
 }
@@ -224,7 +269,17 @@ let watcher;
 function stopPlayers() {
   watcher?.disconnect();
   dropVideo();
-  players.forEach((p) => p.stop());
+  for (const p of players) {
+    if (!p.camera || parked.has(p.camera)) {
+      p.stop();
+      continue;
+    }
+    keepStill(p.video, p.camera);
+    p.onState = () => {};
+    p.video.muted = true;
+    p.show(false);
+    parked.set(p.camera, p);
+  }
   players = [];
 }
 
@@ -235,15 +290,10 @@ function playGrid() {
     for (const e of entries) {
       const c = cameras.find((x) => x.id === e.target.dataset.v);
       if (!c) continue;
-      if (e.isIntersecting && !running.has(e.target)) running.set(e.target, play(e.target, c, 'sub'));
-      else if (!e.isIntersecting && running.has(e.target)) {
-        const p = running.get(e.target);
-        p.stop();
-        players = players.filter((x) => x !== p);
-        running.delete(e.target);
-      }
+      if (running.has(e.target)) running.get(e.target).show(e.isIntersecting);
+      else if (e.isIntersecting) running.set(e.target, play(e.target, c, 'sub'));
     }
-  }, { root: main, rootMargin: '150px' });
+  }, { root: main, rootMargin: '300px' });
   $$('.grid .pic').forEach((e) => watcher.observe(e));
 }
 
@@ -875,6 +925,7 @@ function drawSettings() {
 
 function drawGate(setup) {
   stopPlayers();
+  forget();
   $('#nav').hidden = true;
   main.innerHTML = `<div class="gate"><form id="gate" data-setup="${setup}"><img src="/icon.svg" alt="">
     <h1>${setup ? esc(t('welcome')) : 'Mirilla'}</h1><p class="soft">${esc(t(setup ? 'welcome_text' : 'login_text'))}</p><div class="err" role="alert"></div>
@@ -1412,7 +1463,10 @@ setInterval(async () => {
     return; // the players show their own state; try again next time
   }
   // Somebody gave or took access, or added or removed a camera.
-  if (known() !== before && $('#dlg').hidden) return draw();
+  if (known() !== before && $('#dlg').hidden) {
+    draw();
+    return forget();
+  }
   count();
   if (route().view === 'recordings' && !route().setup && !rec.day && (!rec.all || ++polls % 6 === 0)) loadClips(); // everything is a long list
   $$('.grid .pic').forEach((box) => {
