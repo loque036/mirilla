@@ -32,20 +32,20 @@ var (
 // Camera is one camera. Addresses never contain the login; it is kept apart so
 // that it can be left out of everything sent to a browser.
 type Camera struct {
-	ID     string `json:"id"`
-	Name   string `json:"name"`
+	ID   string `json:"id"`
+	Name string `json:"name"`
 	// PlaceID is empty for a camera without a place. TZ always holds the time
 	// zone to show; for a camera in a place it follows the place.
 	PlaceID string `json:"placeId,omitempty"`
 	TZ      string `json:"tz"`
 	// OldPlace is the place's name, as saved before places had settings.
 	OldPlace string `json:"place,omitempty"`
-	Main   string `json:"main"`
-	Sub    string `json:"sub,omitempty"`
-	User   string `json:"user,omitempty"`
-	Pass   string `json:"pass,omitempty"`
-	Info   Info   `json:"info"`
-	SubInf Info   `json:"subInfo"`
+	Main     string `json:"main"`
+	Sub      string `json:"sub,omitempty"`
+	User     string `json:"user,omitempty"`
+	Pass     string `json:"pass,omitempty"`
+	Info     Info   `json:"info"`
+	SubInf   Info   `json:"subInfo"`
 }
 
 // Place groups cameras, usually a house, and sets the time on their clocks.

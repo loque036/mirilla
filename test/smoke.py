@@ -79,7 +79,7 @@ def browser():
         page.wait_for_function("() => document.querySelector('.ok').textContent.includes('1280')", timeout=30_000)
         shot("add-camera")
         page.click("#camera .pri")
-        page.wait_for_function("() => document.querySelectorAll('.cam').length === 2", timeout=30_000)
+        page.wait_for_function("() => document.querySelectorAll('#order .cam').length === 2", timeout=30_000)
         shot("settings")
         names = lambda: page.locator("#order b").all_inner_texts()
         assert names() == ["Pretend", "Garden"], names()
