@@ -294,7 +294,12 @@ function playGrid() {
       else if (e.isIntersecting) running.set(e.target, play(e.target, c, 'sub'));
     }
   }, { root: main, rootMargin: '300px' });
-  $$('.grid .pic').forEach((e) => watcher.observe(e));
+  $$('.grid .pic').forEach((e) => {
+    // Those still here are back before the page is even painted.
+    const c = cameras.find((x) => x.id === e.dataset.v);
+    if (parked.has(c.id)) running.set(e, play(e, c, 'sub'));
+    watcher.observe(e);
+  });
 }
 
 /* screens */

@@ -184,7 +184,9 @@ def browser():
         moving = "async () => { const v = [...document.querySelectorAll('.grid video')], a = v.map((x) => x.currentTime); await new Promise((r) => setTimeout(r, 1500)); return v.length === 2 && v.every((x, i) => x.currentTime > a[i] && x.buffered.end(x.buffered.length - 1) - x.currentTime < 3) }"
         page.click("nav [data-v=live]")
         page.wait_for_selector(".grid")
-        assert page.evaluate(playing) and page.evaluate(moving) and not sockets, len(sockets)
+        assert page.evaluate(playing), "not back at once"
+        assert page.evaluate(moving), "back but standing still"
+        assert not sockets, len(sockets)
         # Full quality starts with the last picture, and a longer break ends the connection.
         still = "async (go) => { document.querySelector(go).click(); while (!document.querySelector('#big')) await new Promise((r) => setTimeout(r)); const s = document.querySelector('#big .still'); return !s.hidden && s.width > 100 }"
         assert page.evaluate(still, ".grid .pic:nth-child(2)"), "no picture while waiting"
@@ -193,17 +195,15 @@ def browser():
         page.click(".head [data-a=go]")
         page.wait_for_selector(".grid")
         page.wait_for_function(playing, timeout=30_000)
-        page.reload()
-        page.wait_for_function(playing, timeout=30_000)
-        fresh = sockets[1:]
+        # Checked further down, once the connections had time to end.
+        idle, fresh = page.context.new_page(), []
+        idle.on("pageerror", lambda e: problems.append(str(e)))
+        idle.on("websocket", fresh.append)
+        idle.goto(BASE + "/#live")
+        idle.wait_for_function(playing, timeout=30_000)
+        idle.click("nav [data-v=settings]")
+        left = time.time()
         assert len(fresh) == 2, len(fresh)
-        page.click("nav [data-v=settings]")
-        time.sleep(33)
-        assert all(s.is_closed() for s in fresh), "still connected after leaving"
-        page.click("nav [data-v=live]")
-        page.wait_for_selector(".grid")
-        page.wait_for_function(playing, timeout=30_000)
-        assert page.evaluate(moving)
         print("pictures kept while away")
 
         # Recording: only the second camera, which is never still.
@@ -349,6 +349,14 @@ def browser():
         page.click(".grid .pic >> nth=1")
         page.wait_for_selector("#big")
         page.wait_for_function(playing, timeout=30_000)
+
+        idle.wait_for_timeout(max(100, (left + 33 - time.time()) * 1000))
+        assert all(x.is_closed() for x in fresh), "still connected after leaving"
+        idle.click("nav [data-v=live]")
+        idle.wait_for_selector(".grid")
+        idle.wait_for_function(playing, timeout=30_000)
+        assert idle.evaluate(moving), "standing still after a long break"
+        idle.close()
 
         sh("docker", "stop", "-t", "1", "camera")
         page.wait_for_selector(".msg:not([hidden])", timeout=70_000)
