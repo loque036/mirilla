@@ -24,6 +24,10 @@ import (
 // APIAddr is where go2rtc listens. Only this machine can reach it.
 const APIAddr = "127.0.0.1:1984"
 
+// RTSPAddr is where the recorder gets the streams from go2rtc, so that a camera
+// is only asked once however many are watching.
+const RTSPAddr = "127.0.0.1:8554"
+
 type Go2rtc struct {
 	bin, config string
 	cameras     func() []store.Camera
@@ -60,7 +64,7 @@ func config(cameras []store.Camera) string {
 	b.WriteString("# Written by Mirilla at every start. Changes made here are lost.\n")
 	b.WriteString("app:\n  modules: [api, ws, rtsp, mp4]\n")
 	b.WriteString("api:\n  listen: \"" + APIAddr + "\"\n  origin: \"*\"\n")
-	b.WriteString("rtsp:\n  listen: \"127.0.0.1:8554\"\n")
+	b.WriteString("rtsp:\n  listen: \"" + RTSPAddr + "\"\n")
 	b.WriteString("log:\n  level: warn\n  format: text\n")
 	if len(cameras) > 0 {
 		b.WriteString("streams:\n")

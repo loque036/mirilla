@@ -52,7 +52,23 @@ type Camera struct {
 	// Fit says how to get it into another shape: whole, crop or stretch.
 	Shape string `json:"shape,omitempty"`
 	Fit   string `json:"fit,omitempty"`
+	// Record saves video when something moves. Sensitivity goes from 1 to 10.
+	Record      bool `json:"record,omitempty"`
+	Sensitivity int  `json:"sensitivity"`
 }
+
+// DefaultSensitivity notices a person without minding leaves and rain too much.
+const DefaultSensitivity = 6
+
+// Recording says how long to keep recordings, and how many seconds to save
+// before and after movement.
+type Recording struct {
+	Days   int `json:"days"`
+	Before int `json:"before"`
+	After  int `json:"after"`
+}
+
+var defaultRecording = Recording{Days: 14, Before: 5, After: 10}
 
 // Place groups cameras, usually a house, and sets the time on their clocks.
 type Place struct {
@@ -82,7 +98,13 @@ type User struct {
 	// Limited users only see cameras in Places. Admins see everything.
 	Limited bool     `json:"limited,omitempty"`
 	Places  []string `json:"places,omitempty"`
+	// Recordings lets a user watch what was recorded, not only live video.
+	Recordings bool `json:"recordings,omitempty"`
 }
+
+// MaySeeRecordings tells whether a user may watch recordings of the cameras
+// they can see.
+func (u User) MaySeeRecordings() bool { return u.Admin || u.Recordings }
 
 // MaySee tells whether a user may watch a camera. A limited user never sees a
 // camera without a place.
@@ -122,6 +144,8 @@ type data struct {
 	Sessions map[string]session `json:"sessions"` // keyed by the hash of the token
 	Cameras  []Camera           `json:"cameras"`
 	Places   []Place            `json:"places"`
+	// Recording is empty until somebody changes it.
+	Recording *Recording `json:"recording,omitempty"`
 }
 
 type Store struct {
@@ -149,6 +173,12 @@ func Open(dir string) (*Store, error) {
 		s.d.Sessions = map[string]session{}
 	}
 	changed := s.convertPlaces()
+	for i := range s.d.Cameras {
+		if s.d.Cameras[i].Sensitivity == 0 {
+			s.d.Cameras[i].Sensitivity = DefaultSensitivity
+			changed = true
+		}
+	}
 	for i := range s.d.Users {
 		if s.d.Users[i].ID == "" {
 			s.d.Users[i].ID = "user_" + random(6)
@@ -353,7 +383,8 @@ func (s *Store) Camera(id string) (Camera, bool) {
 	return Camera{}, false
 }
 
-// SaveCamera adds a camera without an ID, or replaces the one with the same ID.
+// SaveCamera adds a camera without an ID, or replaces the one with the same ID,
+// which keeps its recording settings.
 func (s *Store) SaveCamera(c Camera) (Camera, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -366,16 +397,47 @@ func (s *Store) SaveCamera(c Camera) (Camera, error) {
 	}
 	if c.ID == "" {
 		c.ID = "cam_" + random(6)
+		c.Record, c.Sensitivity = false, DefaultSensitivity
 		s.d.Cameras = append(s.d.Cameras, c)
 		return c, s.save()
 	}
 	for i := range s.d.Cameras {
-		if s.d.Cameras[i].ID == c.ID {
+		if old := s.d.Cameras[i]; old.ID == c.ID {
+			c.Record, c.Sensitivity = old.Record, old.Sensitivity
 			s.d.Cameras[i] = c
 			return c, s.save()
 		}
 	}
 	return c, ErrNotFound
+}
+
+// RecordCamera changes whether a camera records, and how easily.
+func (s *Store) RecordCamera(id string, record bool, sensitivity int) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.d.Cameras {
+		if c := &s.d.Cameras[i]; c.ID == id {
+			c.Record, c.Sensitivity = record, sensitivity
+			return s.save()
+		}
+	}
+	return ErrNotFound
+}
+
+func (s *Store) Recording() Recording {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.d.Recording == nil {
+		return defaultRecording
+	}
+	return *s.d.Recording
+}
+
+func (s *Store) SetRecording(r Recording) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.d.Recording = &r
+	return s.save()
 }
 
 func (s *Store) DeleteCamera(id string) error {
@@ -476,6 +538,7 @@ func (s *Store) Users() []User {
 type UserForm struct {
 	ID, Name, Password, Lang string
 	Admin, Limited           bool
+	Recordings               bool
 	Places                   []string
 }
 
@@ -508,6 +571,7 @@ func (s *Store) SaveUser(f UserForm, keepToken string) (User, error) {
 	}
 	oldName := u.Name
 	u.Name, u.Admin, u.Limited, u.Places = f.Name, f.Admin, false, nil
+	u.Recordings = f.Recordings || f.Admin
 	if f.Limited && !f.Admin {
 		u.Limited = true
 		for _, id := range f.Places {

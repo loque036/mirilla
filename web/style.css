@@ -92,7 +92,7 @@ details{background:var(--card);border-radius:24px;padding:4px 20px;margin-bottom
 #shell{flex-direction:column-reverse}nav{width:100%;flex-direction:row;background:var(--card);padding:6px 10px;gap:0}nav button,nav button:active{flex:1;min-height:62px}
 main{padding:20px 16px 24px}h1{font-size:40px}.head{gap:14px;margin-bottom:16px}.head .end{margin-left:0;flex:1 0 100%}.head .end>.soft{flex:1}
 .grid{grid-template-columns:minmax(0,1fr);gap:10px}.grid.p2{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.pcol{display:inline-flex!important}
-.p2 .ck,.p2 .tag{display:none}.p2 .pic{border-radius:22px}.p2 .nm{font-size:15px;padding:20px 12px 10px 14px;min-height:0}.p2 .msg small{display:none}.p2 .msg{justify-content:start;font-size:14px;gap:2px}.p2 .msg:not(#gap)::before{width:24px;height:24px}.p2 .pic:has(.tag){box-shadow:0 0 0 3px var(--mo)}
+.p2 .ck,.p2 .tag{display:none}.p2 .pic{border-radius:22px}.p2 .nm{font-size:15px;padding:20px 12px 10px 14px;min-height:0}.p2 .msg small{display:none}.p2 .msg{justify-content:start;font-size:14px;gap:2px}.p2 .msg:not(#gap)::before{width:24px;height:24px}.p2 .pic:has(.tag:not([hidden])){box-shadow:0 0 0 3px var(--mo)}
 .big,.recs .big{height:52cqi;border-radius:28px}.recs .big{position:sticky;top:-8px;z-index:4;box-shadow:0 0 0 8px var(--bg)}.big .ck{font-size:13px;top:13px;left:14px;padding:3px 10px}.right .big .ck{right:14px}
 .txt{display:none}.head select{flex:1 0 100%}.recs .end{background:var(--card);border-radius:28px;padding:4px}.recs .end b{flex:1}
 .tool{justify-content:space-between;gap:2px}.tool .row{gap:0}
@@ -142,3 +142,20 @@ button[aria-busy=true]{opacity:.6;pointer-events:none}
 .big:fullscreen{width:100vw;height:100vh;aspect-ratio:auto}
 .big:fullscreen video{margin:auto;width:min(100vw,calc(100vh*var(--shape)));height:min(100vh,calc(100vw/var(--shape)))}
 @container (max-width:620px){.big{height:auto}}
+/* recordings */
+input[type=date]{height:48px;border:0;background-color:var(--fill);border-radius:12px;padding:0 14px;font-weight:600}
+.day{display:flex;gap:3px;align-items:center}.day .btn:first-child{border-radius:24px 12px 12px 24px}.day .btn:last-child{border-radius:12px 24px 24px 12px}
+.recs .list{margin-top:0}.recs .list>.btn{margin:10px auto}.recs .list>p{padding:14px 4px}
+.clip,.clip:active{flex:none;display:grid;grid-template-columns:112px minmax(0,1fr);gap:14px;align-items:center;width:100%;min-height:76px;padding:6px 14px 6px 6px;border-radius:14px;background:var(--card);text-align:left;font-weight:400}
+.clip img{width:112px;height:64px;object-fit:cover;border-radius:10px;background:var(--fill);display:block;color:#0000}
+.clip:first-child{border-start-start-radius:24px;border-start-end-radius:24px}.clip:last-child{border-end-start-radius:24px;border-end-end-radius:24px}
+.clip[aria-current]{background:var(--sec);color:var(--onsec);border-radius:24px}.clip[aria-current] .soft{color:inherit}.clip:focus-visible{outline-offset:-3px}
+.blank{background:var(--card);color:var(--soft);display:grid;place-content:center;justify-items:center;gap:12px;font-weight:600}.blank svg{width:48px;height:48px}
+.what{padding-left:12px}a.btn{color:inherit;text-decoration:none;min-height:48px;padding:0 18px;border-radius:24px;font-weight:600}
+.rcam{display:block;padding:8px 18px}.rcam .sw{margin:0}.tune{padding-bottom:12px;max-width:560px}
+.meter{height:10px;border-radius:5px;background:var(--fill);position:relative;overflow:hidden}
+.meter span{position:absolute;inset:0;background:var(--mo);transform-origin:left;transform:scaleX(var(--l,0));transition:transform .6s linear}
+.meter::after{content:"";position:absolute;left:50%;top:0;bottom:0;width:3px;margin-left:-1px;background:var(--ink)}
+.rcam[data-state=recording] .state{color:var(--mo);font-weight:600}.rcam[data-state=codec] .state,.rcam[data-state=disk] .state{color:light-dark(#ba1a1a,#ffb4ab)}
+.tip{flex:1 1 260px;max-width:560px}
+@container (max-width:620px){#watch:has(video){position:sticky;top:-20px;z-index:4;background:var(--bg);padding-top:4px}.recs{gap:10px}.day{flex:1}.day input{flex:1}.tool .btn{padding:0 14px}}

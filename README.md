@@ -2,7 +2,7 @@
 
 A small, simple viewer and recorder for home cameras. *Mirilla* is Spanish for the peephole in a door.
 
-> **Early days.** Live view is being built and tested now. Recording doesn't exist yet, so don't rely on Mirilla for security.
+> **Early days.** Live view and recording work, but recording is new, so don't rely on Mirilla alone for security yet.
 
 ## What it aims to be
 
@@ -12,8 +12,8 @@ A small, simple viewer and recorder for home cameras. *Mirilla* is Spanish for t
 
 ## Plan
 
-1. **Live view:** camera grid, single camera, sound, clock, login, adding and testing cameras *(in progress)*
-2. **Recording:** motion detection, MP4 clips with sound, automatic clean-up
+1. **Live view:** camera grid, single camera, sound, clock, login, places with their own time, users *(done)*
+2. **Recording:** motion detection, MP4 clips with sound, automatic clean-up *(new)*
 3. **Playback:** a timeline per day, previews, clip download with the clock drawn in
 4. **Doorbells:** ring notifications and talking to the visitor, starting with TP-Link Tapo
 5. **Android app**
@@ -32,6 +32,17 @@ docker compose up -d --build
 
 Open `http://<your server>:8080` and create the first user straight away: until then, anyone who can reach the page can do it. To use Mirilla from outside your home, put it behind a VPN or an HTTPS reverse proxy that passes WebSocket connections.
 
+## Recording
+
+Open **Recordings**, then the settings button, and switch on the cameras that should record. A clip starts a few seconds before something moves. The bar next to each camera shows the movement right now, so you can set the sensitivity while somebody walks past.
+
+- The original video is saved as MP4 without converting it. Cameras must send H.264 or H.265.
+- Movement is searched for in the low-resolution stream. Without one, the full picture has to be decoded, which takes much more processor time.
+- Recordings are deleted after 14 days, or the time you choose. When less than 5 % of the disk is free (at least 1 GB, at most 20 GB), the oldest go first.
+- They are saved in `/data/recordings`. To use another disk, mount it in the container and set `MIRILLA_RECORDINGS` to its path. The files belong to user 1000.
+
+## Your data
+
 Everything is stored in the `/data` volume, including camera passwords, which must be readable by Mirilla to connect. Keep that volume and its backups private.
 
 ## Add a language
@@ -40,7 +51,7 @@ Copy [`web/i18n/en.json`](web/i18n/en.json), translate the right-hand side, and 
 
 ## How it works
 
-One Go program serves the web app and its API, using only Go's standard library. [go2rtc](https://github.com/AlexxIT/go2rtc) holds the camera connections, and FFmpeg's `ffprobe` tests new cameras. Both are included in the container image.
+One Go program serves the web app and its API, using only Go's standard library. [go2rtc](https://github.com/AlexxIT/go2rtc) holds the camera connections, and FFmpeg tests new cameras, decodes the small pictures for motion detection and writes the MP4 files. Both are included in the container image.
 
 ## License
 

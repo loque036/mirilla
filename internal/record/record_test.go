@@ -1,0 +1,286 @@
+package record
+
+import (
+	"bytes"
+	"context"
+	"math/rand/v2"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/loque036/mirilla/internal/store"
+)
+
+const testHeight = 90
+
+// scene is a grey garden with camera noise.
+func scene(brightness int) []byte {
+	f := make([]byte, frameWidth*testHeight)
+	for i := range f {
+		f[i] = byte(brightness + (i%frameWidth)/4 + rand.IntN(7) - 3)
+	}
+	return f
+}
+
+func box(f []byte, x, y, w, h, v int) []byte {
+	for j := y; j < y+h; j++ {
+		for i := max(x, 0); i < min(x+w, frameWidth); i++ {
+			f[j*frameWidth+i] = byte(v)
+		}
+	}
+	return f
+}
+
+// count returns in how many of n frames something moved.
+func count(d *detector, n int, picture func(i int) []byte) int {
+	found := 0
+	for i := range n {
+		if _, moving := d.frame(picture(i), store.DefaultSensitivity); moving {
+			found++
+		}
+	}
+	return found
+}
+
+func TestDetector(t *testing.T) {
+	quiet := func(int) []byte { return scene(90) }
+	fresh := func() *detector {
+		d := newDetector(frameWidth, testHeight)
+		if n := count(d, 100, quiet); n > 0 {
+			t.Fatalf("a still picture moved in %d frames", n)
+		}
+		return d
+	}
+	if n := count(fresh(), 30, func(i int) []byte { return box(scene(90), i*4, 40, 8, 22, 30) }); n < 15 {
+		t.Errorf("somebody walking was seen in only %d of 30 frames", n)
+	}
+	if n := count(fresh(), 60, func(i int) []byte { return scene(90 + i) }); n > 0 {
+		t.Errorf("a slowly brighter picture moved in %d frames", n)
+	}
+	if n := count(fresh(), 60, func(i int) []byte { return scene(200) }); n > 0 {
+		t.Errorf("switching the light on moved in %d frames", n)
+	}
+	d := fresh()
+	parked := func(i int) []byte { return box(scene(90), min(i*3, 60), 40, 40, 20, 200) }
+	if n := count(d, 25, parked); n < 10 {
+		t.Errorf("a car arriving was seen in only %d frames", n)
+	}
+	if n := count(d, 100, func(int) []byte { return parked(99) }); n > 8 {
+		t.Errorf("a parked car still moved in %d frames", n)
+	}
+	if n := count(d, 100, quiet); n == 0 || n > 8 {
+		t.Errorf("a car that vanished moved in %d frames", n)
+	}
+	digits := func(i int) []byte { return box(scene(90), 5+2*(i/5%4), 3, 3, 3, 240) }
+	if n := count(fresh(), 200, digits); n > 0 {
+		t.Errorf("a clock in the picture moved in %d frames", n)
+	}
+	if a, _ := limits(10); a > 0.0006 {
+		t.Errorf("highest sensitivity needs %v", a)
+	}
+}
+
+func TestClockFollowsTheCamera(t *testing.T) {
+	now := time.Now()
+	var c ptsClock
+	for i := range 100 {
+		pts := time.Duration(i) * time.Second
+		at, err := c.time(pts, now.Add(pts+time.Duration(rand.IntN(400))*time.Millisecond))
+		if off := at.Sub(now.Add(pts)); err != nil || off < 0 || off > 500*time.Millisecond {
+			t.Fatalf("second %d: off by %v, %v", i, off, err)
+		}
+	}
+	if _, err := c.time(500*time.Hour, now); err != errClock {
+		t.Error("a jump forward was not noticed")
+	}
+	// The time stamps start again after 26 and a half hours.
+	c = ptsClock{}
+	c.time(ptsRound-time.Second, now)
+	if at, err := c.time(time.Second, now.Add(2*time.Second)); err != nil || at.Sub(now) < time.Second || at.Sub(now) > 3*time.Second {
+		t.Errorf("starting again: %v %v", at.Sub(now), err)
+	}
+}
+
+func openTestLibrary(t *testing.T) *Library {
+	t.Helper()
+	l, err := OpenLibrary(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return l
+}
+
+func fakeClip(t *testing.T, l *Library, at time.Time) Clip {
+	t.Helper()
+	c := Clip{Camera: "cam_a1", Start: at.UnixMilli(), Length: 20_000, Size: 100}
+	os.MkdirAll(filepath.Dir(l.path(c)), 0o700)
+	for _, p := range []string{l.path(c), picturePath(l.path(c))} {
+		if err := os.WriteFile(p, make([]byte, 100), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return c
+}
+
+func TestLibrary(t *testing.T) {
+	l := openTestLibrary(t)
+	now := time.Now().Truncate(time.Millisecond)
+	old := fakeClip(t, l, now.AddDate(0, 0, -15))
+	recent := fakeClip(t, l, now.Add(-time.Hour))
+	os.WriteFile(filepath.Join(l.dir, "cam_a1", "notes.txt"), []byte("mine"), 0o600)
+
+	l.tidy(now.AddDate(0, 0, -14))
+	if _, err := os.Stat(l.path(old)); err != nil {
+		t.Error("removed something before knowing what is there")
+	}
+	if err := l.load(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	all := l.Clips("cam_a1", time.Time{}, now)
+	if len(all) != 2 || all[0] != old || all[1] != recent || l.used != 200 {
+		t.Fatalf("found %+v, %d bytes", all, l.used)
+	}
+	if got := l.Clips("cam_a1", now.Add(-time.Hour+10*time.Second), now); len(got) != 1 {
+		t.Errorf("a clip that began before the period: %v", got)
+	}
+	l.tidy(now.AddDate(0, 0, -14))
+	if _, err := os.Stat(filepath.Dir(l.path(old))); !os.IsNotExist(err) {
+		t.Error("the old day is still there")
+	}
+	if _, _, ok := l.Files("cam_a1", recent.Start); !ok || l.used != 100 {
+		t.Error("the recent clip is gone")
+	}
+	if _, err := os.Stat(filepath.Join(l.dir, "cam_a1", "notes.txt")); err != nil {
+		t.Error("removed a file that isn't a recording")
+	}
+
+	// A nearly full disk: only as much as needed goes, oldest first.
+	b := fakeClip(t, l, now.Add(-30*time.Minute))
+	c := fakeClip(t, l, now.Add(-10*time.Minute))
+	l.add(b)
+	l.add(c)
+	if n := l.remove(func(Clip) bool { return true }, 150); n != 2 {
+		t.Errorf("removed %d", n)
+	}
+	if left := l.Clips("cam_a1", time.Time{}, now); len(left) != 1 || left[0] != c {
+		t.Errorf("left: %v", left)
+	}
+	if reserve(100<<30) != 5<<30 || reserve(5<<40) != 20<<30 || reserve(4<<30) != 1<<30 {
+		t.Error("wrong reserve")
+	}
+}
+
+// TestClips feeds chunks to a worker and looks at which ones it saves.
+func TestClips(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := openTestLibrary(t)
+	w := &worker{r: New(l, st), camera: store.Camera{ID: "cam_a1"}}
+	zero := time.Now()
+	at := func(s int) time.Time { return zero.Add(time.Duration(s) * time.Second) }
+	feed := func(from, to int) {
+		for s := from; s < to; s++ {
+			w.add([]byte{'H'}, chunk{data: []byte{byte(s)}, at: at(s), end: at(s + 1)})
+		}
+	}
+	saved := func() map[int]string {
+		w.r.running.Wait()
+		out := map[int]string{}
+		for _, f := range l.leftovers() {
+			b, _ := os.ReadFile(f)
+			for s := range 1000 {
+				if f == l.unfinished("cam_a1", at(s)) {
+					out[s] = string(b)
+				}
+			}
+			os.Remove(f)
+		}
+		return out
+	}
+	run := func(from, to int) string {
+		b := []byte{'H'}
+		for s := from; s < to; s++ {
+			b = append(b, byte(s))
+		}
+		return string(b)
+	}
+
+	feed(0, 30)
+	if len(saved()) != 0 || len(w.waiting) > 8 {
+		t.Fatalf("still picture: %d chunks waiting", len(w.waiting))
+	}
+	w.moved(at(30)) // saves 5 + 1 seconds before and 10 after
+	feed(30, 36)
+	w.moved(at(36)) // still moving
+	if s := w.status(); s.State != "recording" {
+		t.Error("state", s)
+	}
+	feed(36, 60)
+	got := saved()
+	if want := run(23, 47); len(got) != 1 || got[23] != want {
+		t.Errorf("got %v, want %q", got, want)
+	}
+	w.moved(at(60))
+	feed(60, 62)
+	w.closeClip() // the camera drops out
+	if got := saved(); len(got) != 1 || got[53] != run(53, 62) {
+		t.Errorf("dropped out: %v", got)
+	}
+	l.full = true
+	w.waiting = nil
+	w.moved(at(80))
+	feed(80, 82)
+	if s := w.status(); len(saved()) != 0 || s.State != "disk" {
+		t.Error("recorded on a full disk", s)
+	}
+}
+
+// TestRealVideo runs FFmpeg, where there is one, from stream to finished clip.
+func TestRealVideo(t *testing.T) {
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("no ffmpeg")
+	}
+	out, err := exec.Command("ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc=size=320x240:rate=10:duration=8", "-f", "lavfi", "-i", "sine=duration=8",
+		"-c:v", "libx264", "-g", "20", "-bf", "0", "-pix_fmt", "yuv420p", "-c:a", "aac", "-muxdelay", "0", "-f", "mpegts", "pipe:1").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := openTestLibrary(t)
+	start := time.Now().Truncate(time.Millisecond)
+	file := l.unfinished("cam_a1", start)
+	n := 0
+	split(bytes.NewReader(out), time.Now, func(head []byte, c chunk) {
+		if n++; n == 2 { // starting at the second key frame, as a real clip does
+			os.WriteFile(file, head, 0o600)
+		}
+		if n >= 2 {
+			f, _ := os.OpenFile(file, os.O_APPEND|os.O_WRONLY, 0o600)
+			f.Write(c.data)
+			f.Close()
+		}
+	})
+	if n != 4 {
+		t.Fatalf("%d chunks, want 4", n)
+	}
+	if err := l.finish(context.Background(), file, time.Second); err != nil {
+		t.Fatal(err)
+	}
+	clips := l.Clips("cam_a1", start.Add(-time.Second), start.Add(time.Second))
+	if len(clips) != 1 || clips[0].Start != start.UnixMilli() || clips[0].Length < 5700 || clips[0].Length > 6300 {
+		t.Fatalf("%+v", clips)
+	}
+	video, picture, _ := l.Files("cam_a1", clips[0].Start)
+	if codec, length, err := inspect(context.Background(), video); err != nil || codec != "h264" || length < 5700*time.Millisecond {
+		t.Errorf("%s %v %v", codec, length, err)
+	}
+	if s, err := os.Stat(picture); err != nil || s.Size() < 1000 {
+		t.Error("no picture", err)
+	}
+	if len(l.leftovers()) != 0 {
+		t.Error("the stream was not cleaned up")
+	}
+}

@@ -9,12 +9,14 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"sync"
 	"syscall"
 	"time"
 	_ "time/tzdata" // time zones, also where the system has none
 
 	"github.com/loque036/mirilla/internal/media"
+	"github.com/loque036/mirilla/internal/record"
 	"github.com/loque036/mirilla/internal/server"
 	"github.com/loque036/mirilla/internal/store"
 	"github.com/loque036/mirilla/web"
@@ -37,11 +39,17 @@ func run() error {
 		return err
 	}
 	g := media.NewGo2rtc(cmp.Or(os.Getenv("MIRILLA_GO2RTC"), "go2rtc"), dir, st.Cameras)
-	s := server.New(st, g, web.Files)
+	library, err := record.OpenLibrary(cmp.Or(os.Getenv("MIRILLA_RECORDINGS"), filepath.Join(dir, "recordings")))
+	if err != nil {
+		return err
+	}
+	rec := record.New(library, st)
+	s := server.New(st, g, rec, web.Files)
 
 	var wg sync.WaitGroup
 	wg.Go(func() { g.Run(ctx) })
 	wg.Go(func() { s.Watch(ctx) })
+	wg.Go(func() { rec.Run(ctx) })
 
 	srv := &http.Server{
 		Addr:              cmp.Or(os.Getenv("MIRILLA_LISTEN"), ":8080"),

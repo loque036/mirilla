@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/loque036/mirilla/internal/media"
+	"github.com/loque036/mirilla/internal/record"
 	"github.com/loque036/mirilla/internal/store"
 	"github.com/loque036/mirilla/web"
 )
@@ -32,7 +33,11 @@ func start(t *testing.T) (*client, *Server, *fakeStreams) {
 		t.Fatal(err)
 	}
 	f := &fakeStreams{}
-	s := New(st, f, web.Files)
+	library, err := record.OpenLibrary(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := New(st, f, record.New(library, st), web.Files)
 	s.probe = func(_ context.Context, address, user, pass string) (store.Info, error) {
 		if pass != "secret" {
 			return store.Info{}, media.ErrLogin
@@ -69,7 +74,7 @@ type m = map[string]string
 
 func TestLoginIsNeeded(t *testing.T) {
 	c, _, _ := start(t)
-	for _, x := range [][2]string{{"GET", "/api/cameras"}, {"POST", "/api/cameras"}, {"POST", "/api/test"}, {"PUT", "/api/prefs"}, {"GET", "/api/live/x/main"}, {"DELETE", "/api/cameras/x"}, {"PUT", "/api/order"}, {"POST", "/api/places"}, {"PUT", "/api/places/x"}, {"PUT", "/api/password"}, {"POST", "/api/users"}, {"PUT", "/api/users/x"}, {"DELETE", "/api/users/x"}, {"DELETE", "/api/places/x"}} {
+	for _, x := range [][2]string{{"GET", "/api/cameras"}, {"POST", "/api/cameras"}, {"POST", "/api/test"}, {"PUT", "/api/prefs"}, {"GET", "/api/live/x/main"}, {"DELETE", "/api/cameras/x"}, {"PUT", "/api/order"}, {"POST", "/api/places"}, {"PUT", "/api/places/x"}, {"PUT", "/api/password"}, {"POST", "/api/users"}, {"PUT", "/api/users/x"}, {"DELETE", "/api/users/x"}, {"DELETE", "/api/places/x"}, {"GET", "/api/recording"}, {"PUT", "/api/recording"}, {"PUT", "/api/cameras/x/recording"}, {"GET", "/api/clips"}, {"GET", "/api/clips/x/1/video"}} {
 		c.do(x[0], x[1], m{}, 401)
 	}
 	c.do("POST", "/api/setup", m{"name": "ana", "password": "short"}, 400)

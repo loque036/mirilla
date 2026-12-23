@@ -161,6 +161,35 @@ def browser():
         print("seconds behind live:", round(late, 2))
         shot("camera")
 
+        # Recording: only the second camera, which is never still.
+        page.click("nav [data-v=recordings]")
+        page.wait_for_selector("#clips [data-a=go]")
+        shot("recordings-empty")
+        page.click("#clips [data-a=go]")
+        page.check(".rcam >> nth=1 >> input[type=checkbox]")
+        page.locator(".rcam >> nth=1 >> input[type=range]").fill("9")
+        page.wait_for_selector(".rcam[data-state=recording]", timeout=30_000)
+        time.sleep(4)
+        shot("recording-settings")
+        assert page.locator(".rcam >> nth=0").get_attribute("data-state") == "off"
+        page.click("nav [data-v=live]")
+        page.wait_for_selector(".grid .tag:not([hidden])", timeout=12_000)
+        page.click("nav [data-v=recordings]")
+        page.click(".head [data-v='recordings/settings']")
+        page.uncheck(".rcam >> nth=1 >> input[type=checkbox]")
+        page.click(".head [data-a=go]")
+        page.wait_for_selector(".clip", timeout=20_000)
+        page.wait_for_function("() => document.querySelector('.clip img').naturalWidth === 320")
+        page.click(".clip")
+        page.wait_for_function("() => { const v = document.querySelector('#big video'); return v?.currentTime > 1.2 && v.videoWidth === 1280 }", timeout=20_000)
+        assert page.inner_text("#big .ck")[11:16] == page.inner_text(".clip b")[:5]
+        shot("recordings")
+        page.select_option("#recCamera", index=1)
+        page.wait_for_selector("#clips p")
+        assert page.locator(".clip").count() == 0
+        page.select_option("#recCamera", index=0)
+        page.wait_for_selector(".clip")
+
         # A user who may only see one place, in Bulgarian, without access to the settings.
         page.click("nav [data-v=settings]")
         page.click("[data-a=editUser][data-v='']")
@@ -187,6 +216,7 @@ def browser():
         guest.wait_for_function(playing, timeout=30_000)
         assert guest.locator(".grid .nm").all_inner_texts() == ["Garden"] and guest.evaluate("() => document.documentElement.lang") == "bg"
         guest.screenshot(path="shots/guest-grid.png")
+        assert guest.locator("nav button").count() == 2, "recordings without permission"
         guest.click("nav [data-v=settings]")
         guest.wait_for_selector(".solo")
         assert not guest.locator(".t-cams, .t-places, .t-users, .fab").count()
@@ -249,6 +279,21 @@ def browser():
             time.sleep(0.3)
             assert page.evaluate("() => [document.documentElement, document.querySelector('main'), ...document.querySelectorAll('.stab button')].every(e => e.scrollWidth <= e.clientWidth + 1)"), language
         shot("phone-narrow")
+        for language in ("en", "es", "bg"):
+            page.goto(BASE + "/#settings")
+            page.wait_for_selector("[data-a=tab][data-v=gen]")
+            page.click("[data-a=tab][data-v=gen]")
+            page.select_option("#lang", language)
+            page.wait_for_function(f"() => document.documentElement.lang === '{language}'")
+            for part, ready in (("recordings", ".clip"), ("recordings/settings", ".rcam")):
+                page.goto(f"{BASE}/#{part}")
+                page.wait_for_selector(ready)
+                assert page.evaluate("() => [document.documentElement, document.querySelector('main')].every(e => e.scrollWidth <= e.clientWidth + 1)"), (part, language)
+        shot("phone-recording-settings")
+        page.goto(BASE + "/#recordings")
+        page.click(".clip")
+        page.wait_for_function("() => document.querySelector('#big video')?.currentTime > 0.5", timeout=20_000)
+        shot("phone-recordings")
         page.set_viewport_size({"width": 390, "height": 800})
         page.goto(BASE + "/#live")
         page.wait_for_selector(".grid")
@@ -280,8 +325,37 @@ try:
     print("main", frames(cam["id"], "main"))
     print("sub", frames(cam["id"], "sub"))
     browser()
+    # A restart in the middle of a recording must not lose it.
+    garden = api("GET", "/api/cameras")[1]["cameras"][1]["id"]
+    assert api("PUT", f"/api/cameras/{garden}/recording", {"record": True, "sensitivity": 9})[0] == 200
+    clips = lambda: [c for d in (0, 1) for c in api("GET", f"/api/clips?zone=UTC&day={time.strftime('%Y-%m-%d', time.gmtime(time.time() - d * 86400))}")[1]["clips"]]
+    before = len(clips())
+    for _ in range(30):
+        if api("GET", "/api/recording")[1]["cameras"].get(garden, {}).get("state") == "recording":
+            break
+        time.sleep(1)
+    else:
+        raise AssertionError("never recorded")
+    time.sleep(5)
+    assert len(clips()) == before
+    stopped = time.time() * 1000
     sh("docker", "restart", "-t", "5", "mirilla")
-    time.sleep(4)
+    for _ in range(20):
+        time.sleep(1)
+        try:
+            saved = [c for c in clips() if c["start"] < stopped]
+        except OSError:
+            continue
+        if len(saved) > before:
+            break
+    print("recorded", [(c["camera"] == garden, c["length"], c["size"]) for c in saved])
+    assert len(saved) == before + 1 and all(c["camera"] == garden and c["length"] > 4000 for c in saved), saved
+    for c in saved:
+        file = sh("docker", "exec", "mirilla", "sh", "-c", f"ls /data/recordings/{garden}/*/*_{c['length']}.mp4").strip()
+        what = json.loads(sh("docker", "exec", "mirilla", "ffprobe", "-v", "error", "-show_entries", "stream=codec_name:format=duration", "-of", "json", file))
+        assert [s["codec_name"] for s in what["streams"]] == ["h264", "aac"] and abs(float(what["format"]["duration"]) * 1000 - c["length"]) < 700, what
+        assert not sh("docker", "exec", "mirilla", "ffmpeg", "-v", "error", "-i", file, "-f", "null", "-"), "damaged video"
+    assert api("PUT", f"/api/cameras/{garden}/recording", {"record": False, "sensitivity": 9})[0] == 200
     print("after restart", frames(cam["id"], "main"))
     assert "p@ss" not in sh("docker", "logs", "mirilla") and "p%40ss" not in sh("docker", "logs", "mirilla")
     print("all good")

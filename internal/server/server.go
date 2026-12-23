@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/loque036/mirilla/internal/media"
+	"github.com/loque036/mirilla/internal/record"
 	"github.com/loque036/mirilla/internal/store"
 )
 
@@ -31,6 +32,7 @@ type Streams interface {
 type Server struct {
 	store   *store.Store
 	streams Streams
+	rec     *record.Recorder
 	probe   func(ctx context.Context, address, user, pass string) (store.Info, error)
 	files   fs.FS
 	live    http.Handler
@@ -47,10 +49,10 @@ type viewer struct {
 	stop          context.CancelFunc
 }
 
-func New(st *store.Store, streams Streams, files fs.FS) *Server {
+func New(st *store.Store, streams Streams, rec *record.Recorder, files fs.FS) *Server {
 	target := &url.URL{Scheme: "http", Host: media.APIAddr}
 	return &Server{
-		store: st, streams: streams, probe: media.Probe, files: files, online: map[string]bool{}, viewers: map[*viewer]bool{},
+		store: st, streams: streams, rec: rec, probe: media.Probe, files: files, online: map[string]bool{}, viewers: map[*viewer]bool{},
 		live: &httputil.ReverseProxy{
 			Rewrite:  func(p *httputil.ProxyRequest) { p.SetURL(target) },
 			ErrorLog: slog.NewLogLogger(slog.Default().Handler(), slog.LevelDebug),
@@ -75,6 +77,11 @@ func (s *Server) Handler() http.Handler {
 	m.HandleFunc("POST /api/cameras", s.admin(s.saveCamera))
 	m.HandleFunc("PUT /api/cameras/{id}", s.admin(s.saveCamera))
 	m.HandleFunc("DELETE /api/cameras/{id}", s.admin(s.deleteCamera))
+	m.HandleFunc("GET /api/recording", s.admin(s.recording))
+	m.HandleFunc("PUT /api/recording", s.admin(s.setRecording))
+	m.HandleFunc("PUT /api/cameras/{id}/recording", s.admin(s.recordCamera))
+	m.HandleFunc("GET /api/clips", s.user(s.clips))
+	m.HandleFunc("GET /api/clips/{id}/{start}/{what}", s.user(s.clip))
 	m.HandleFunc("PUT /api/order", s.admin(s.order))
 	m.HandleFunc("POST /api/places", s.admin(s.savePlace))
 	m.HandleFunc("PUT /api/places/{id}", s.admin(s.savePlace))
@@ -155,7 +162,7 @@ func (s *Server) admin(next http.HandlerFunc) http.HandlerFunc {
 func (s *Server) state(w http.ResponseWriter, r *http.Request) {
 	out := map[string]any{"setup": s.store.NeedsSetup(), "now": time.Now().UnixMilli()}
 	if u, ok := s.current(r); ok {
-		out["user"] = map[string]any{"name": u.Name, "admin": u.Admin, "prefs": u.Prefs}
+		out["user"] = map[string]any{"name": u.Name, "admin": u.Admin, "recordings": u.MaySeeRecordings(), "prefs": u.Prefs}
 	}
 	reply(w, 200, out)
 }
@@ -297,10 +304,12 @@ type userView struct {
 	Admin   bool     `json:"admin"`
 	Limited bool     `json:"limited"`
 	Places  []string `json:"places"`
+
+	Recordings bool `json:"recordings"`
 }
 
 func viewUser(u store.User) userView {
-	return userView{u.ID, u.Name, u.Lang(), u.Admin, u.Limited, append([]string{}, u.Places...)}
+	return userView{u.ID, u.Name, u.Lang(), u.Admin, u.Limited, append([]string{}, u.Places...), u.MaySeeRecordings()}
 }
 
 func goodLang(l string) bool {
@@ -401,14 +410,19 @@ type cameraView struct {
 	HasPassword bool       `json:"hasPassword,omitempty"`
 	Shape       string     `json:"shape"`
 	Fit         string     `json:"fit"`
+	// State is what the recorder is doing, empty when it is off.
+	State       string `json:"state,omitempty"`
+	Record      bool   `json:"record"`
+	Sensitivity int    `json:"sensitivity,omitempty"`
 }
 
 func (s *Server) view(c store.Camera, admin bool) cameraView {
 	s.mu.Lock()
 	on, known := s.online[c.ID]
 	s.mu.Unlock()
-	v := cameraView{ID: c.ID, Name: c.Name, PlaceID: c.PlaceID, TZ: c.TZ, Online: on || !known, HasSub: c.Sub != "", Info: c.Info, Shape: c.Shape, Fit: c.Fit}
+	v := cameraView{ID: c.ID, Name: c.Name, PlaceID: c.PlaceID, TZ: c.TZ, Online: on || !known, HasSub: c.Sub != "", Info: c.Info, Shape: c.Shape, Fit: c.Fit, Record: c.Record, State: s.rec.Status()[c.ID].State}
 	if admin {
+		v.Sensitivity = c.Sensitivity
 		v.Main, v.Sub, v.User, v.HasPassword = c.Main, c.Sub, c.User, c.Pass != ""
 	}
 	return v
@@ -428,7 +442,7 @@ func (s *Server) cameras(w http.ResponseWriter, r *http.Request) {
 			places = append(places, p)
 		}
 	}
-	all := map[string]any{"now": time.Now().UnixMilli(), "cameras": out, "places": places, "admin": u.Admin}
+	all := map[string]any{"now": time.Now().UnixMilli(), "cameras": out, "places": places, "admin": u.Admin, "recordings": u.MaySeeRecordings()}
 	if u.Admin {
 		users := []userView{}
 		for _, x := range s.store.Users() {
@@ -593,6 +607,7 @@ func (s *Server) saveCamera(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	s.rec.Sync()
 	s.recheck() // it may have moved to another place
 	reply(w, 200, s.view(c, true))
 }
@@ -609,6 +624,7 @@ func (s *Server) deleteCamera(w http.ResponseWriter, r *http.Request) {
 	if err := s.streams.Remove(id); err != nil {
 		slog.Warn("remove stream", "err", err)
 	}
+	s.rec.Sync()
 	s.recheck()
 	reply(w, 200, map[string]bool{"ok": true})
 }
