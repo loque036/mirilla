@@ -25,6 +25,8 @@ const (
 var (
 	ErrNotFound  = errors.New("not_found")
 	ErrSetupDone = errors.New("setup_done")
+	ErrNameTaken = errors.New("name_taken")
+	ErrOrder     = errors.New("order_changed")
 )
 
 // Camera is one camera. Addresses never contain the login; it is kept apart so
@@ -32,14 +34,25 @@ var (
 type Camera struct {
 	ID     string `json:"id"`
 	Name   string `json:"name"`
-	Place  string `json:"place,omitempty"`
-	TZ     string `json:"tz"`
+	// PlaceID is empty for a camera without a place. TZ always holds the time
+	// zone to show; for a camera in a place it follows the place.
+	PlaceID string `json:"placeId,omitempty"`
+	TZ      string `json:"tz"`
+	// OldPlace is the place's name, as saved before places had settings.
+	OldPlace string `json:"place,omitempty"`
 	Main   string `json:"main"`
 	Sub    string `json:"sub,omitempty"`
 	User   string `json:"user,omitempty"`
 	Pass   string `json:"pass,omitempty"`
 	Info   Info   `json:"info"`
 	SubInf Info   `json:"subInfo"`
+}
+
+// Place groups cameras, usually a house, and sets the time on their clocks.
+type Place struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	TZ   string `json:"tz"`
 }
 
 // Info is what the connection test found out about a stream.
@@ -70,6 +83,7 @@ type data struct {
 	Users    []User             `json:"users"`
 	Sessions map[string]session `json:"sessions"` // keyed by the hash of the token
 	Cameras  []Camera           `json:"cameras"`
+	Places   []Place            `json:"places"`
 }
 
 type Store struct {
@@ -96,7 +110,56 @@ func Open(dir string) (*Store, error) {
 	if s.d.Sessions == nil {
 		s.d.Sessions = map[string]session{}
 	}
+	if s.convertPlaces() {
+		if err := s.save(); err != nil {
+			return nil, err
+		}
+	}
 	return s, nil
+}
+
+// convertPlaces turns the place names older versions saved with each camera
+// into places. A place gets the time zone most of its cameras had.
+func (s *Store) convertPlaces() bool {
+	votes := map[string]map[string]int{}
+	for _, c := range s.d.Cameras {
+		if c.OldPlace != "" {
+			if votes[c.OldPlace] == nil {
+				votes[c.OldPlace] = map[string]int{}
+			}
+			votes[c.OldPlace][c.TZ]++
+		}
+	}
+	if len(votes) == 0 {
+		return false
+	}
+	for i := range s.d.Cameras {
+		c := &s.d.Cameras[i]
+		if c.OldPlace == "" {
+			continue
+		}
+		at := s.placeNamed(c.OldPlace)
+		if at < 0 {
+			tz := c.TZ
+			for z, n := range votes[c.OldPlace] {
+				if n > votes[c.OldPlace][tz] {
+					tz = z
+				}
+			}
+			at = len(s.d.Places)
+			s.d.Places = append(s.d.Places, Place{ID: "place_" + random(6), Name: c.OldPlace, TZ: tz})
+		}
+		c.PlaceID, c.TZ, c.OldPlace = s.d.Places[at].ID, s.d.Places[at].TZ, ""
+	}
+	return true
+}
+
+func (s *Store) placeNamed(name string) int {
+	return slices.IndexFunc(s.d.Places, func(p Place) bool { return strings.EqualFold(p.Name, name) })
+}
+
+func (s *Store) placeByID(id string) int {
+	return slices.IndexFunc(s.d.Places, func(p Place) bool { return p.ID == id })
 }
 
 // save writes a new file and swaps it in, so a power cut never leaves half a file.
@@ -245,6 +308,13 @@ func (s *Store) Camera(id string) (Camera, bool) {
 func (s *Store) SaveCamera(c Camera) (Camera, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if c.PlaceID != "" {
+		i := s.placeByID(c.PlaceID)
+		if i < 0 {
+			return c, ErrNotFound
+		}
+		c.TZ = s.d.Places[i].TZ
+	}
 	if c.ID == "" {
 		c.ID = "cam_" + random(6)
 		s.d.Cameras = append(s.d.Cameras, c)
@@ -266,6 +336,79 @@ func (s *Store) DeleteCamera(id string) error {
 	s.d.Cameras = slices.DeleteFunc(s.d.Cameras, func(c Camera) bool { return c.ID == id })
 	if len(s.d.Cameras) == n {
 		return ErrNotFound
+	}
+	return s.save()
+}
+
+// OrderCameras sorts the cameras. ids must name every camera exactly once.
+func (s *Store) OrderCameras(ids []string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	at := map[string]Camera{}
+	for _, c := range s.d.Cameras {
+		at[c.ID] = c
+	}
+	if len(ids) != len(at) {
+		return ErrOrder
+	}
+	sorted := make([]Camera, 0, len(ids))
+	for _, id := range ids {
+		c, ok := at[id]
+		if !ok {
+			return ErrOrder
+		}
+		delete(at, id)
+		sorted = append(sorted, c)
+	}
+	s.d.Cameras = sorted
+	return s.save()
+}
+
+func (s *Store) Places() []Place {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.d.Places)
+}
+
+// SavePlace adds a place without an ID, or changes the one with the same ID and
+// the time zone of its cameras.
+func (s *Store) SavePlace(p Place) (Place, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if i := s.placeNamed(p.Name); i >= 0 && s.d.Places[i].ID != p.ID {
+		return p, ErrNameTaken
+	}
+	if p.ID == "" {
+		p.ID = "place_" + random(6)
+		s.d.Places = append(s.d.Places, p)
+		return p, s.save()
+	}
+	i := s.placeByID(p.ID)
+	if i < 0 {
+		return p, ErrNotFound
+	}
+	s.d.Places[i] = p
+	for j := range s.d.Cameras {
+		if s.d.Cameras[j].PlaceID == p.ID {
+			s.d.Cameras[j].TZ = p.TZ
+		}
+	}
+	return p, s.save()
+}
+
+// DeletePlace removes a place. Its cameras stay and keep their time zone.
+func (s *Store) DeletePlace(id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	i := s.placeByID(id)
+	if i < 0 {
+		return ErrNotFound
+	}
+	s.d.Places = slices.Delete(s.d.Places, i, i+1)
+	for j := range s.d.Cameras {
+		if s.d.Cameras[j].PlaceID == id {
+			s.d.Cameras[j].PlaceID = ""
+		}
 	}
 	return s.save()
 }

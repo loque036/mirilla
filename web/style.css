@@ -127,4 +127,11 @@ button[aria-busy=true]{opacity:.6;pointer-events:none}
 .ok{white-space:pre-line}.acts{flex-wrap:wrap}
 .push{margin-left:auto}.pushed{margin-right:auto}.gap{margin-bottom:12px}.under{margin-top:10px}.over{margin-top:18px}
 .f{align-content:start}
-.chips{display:flex;flex-wrap:wrap;gap:6px;margin:-10px 0 20px}.chips button{min-height:44px;padding:0 16px;font-size:15px;background:var(--fill);max-width:100%;overflow-wrap:anywhere}
+[hidden]{display:none!important}
+.cam{display:flex;gap:0;padding:0}.cam>button{border-radius:inherit;min-height:72px}.cam>button:focus-visible{outline-offset:-3px}
+.cam .open{flex:1;display:grid;grid-template-columns:28px minmax(0,1fr) auto;gap:12px;align-items:center;padding:12px 18px;text-align:left;font-weight:400}.cam .open:disabled{opacity:1}
+.cam .two-col{grid-template-columns:minmax(0,1fr) auto}
+.grip{flex:none;width:52px;padding:0;color:var(--soft);cursor:grab;touch-action:none}.grip+.open{padding-left:2px}
+.cam.drag{background:var(--sec);color:var(--onsec);border-radius:28px;position:relative;z-index:2;box-shadow:0 6px 18px #0004;user-select:none}.drag .grip{cursor:grabbing}
+.t-places{margin-top:28px}.row.gap{justify-content:space-between}
+@container (max-width:620px){.s-cams .t-places,.s-places .t-cams,.s-places .t-gen,.s-gen .t-cams,.s-gen .t-places,.s-places h2,.end.places .fab{display:none}.t-places{margin-top:0}}

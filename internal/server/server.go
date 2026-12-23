@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -63,6 +64,10 @@ func (s *Server) Handler() http.Handler {
 	m.HandleFunc("POST /api/cameras", s.admin(s.saveCamera))
 	m.HandleFunc("PUT /api/cameras/{id}", s.admin(s.saveCamera))
 	m.HandleFunc("DELETE /api/cameras/{id}", s.admin(s.deleteCamera))
+	m.HandleFunc("PUT /api/order", s.admin(s.order))
+	m.HandleFunc("POST /api/places", s.admin(s.savePlace))
+	m.HandleFunc("PUT /api/places/{id}", s.admin(s.savePlace))
+	m.HandleFunc("DELETE /api/places/{id}", s.admin(s.deletePlace))
 	m.HandleFunc("POST /api/test", s.admin(s.test))
 	m.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) { fail(w, 404, "not_found") })
 	m.Handle("/", http.FileServerFS(s.files))
@@ -261,7 +266,7 @@ func (l *limiter) failed() {
 type cameraView struct {
 	ID          string     `json:"id"`
 	Name        string     `json:"name"`
-	Place       string     `json:"place"`
+	PlaceID     string     `json:"placeId"`
 	TZ          string     `json:"tz"`
 	Online      bool       `json:"online"`
 	HasSub      bool       `json:"hasSub"`
@@ -276,7 +281,7 @@ func (s *Server) view(c store.Camera, admin bool) cameraView {
 	s.mu.Lock()
 	on, known := s.online[c.ID]
 	s.mu.Unlock()
-	v := cameraView{ID: c.ID, Name: c.Name, Place: c.Place, TZ: c.TZ, Online: on || !known, HasSub: c.Sub != "", Info: c.Info}
+	v := cameraView{ID: c.ID, Name: c.Name, PlaceID: c.PlaceID, TZ: c.TZ, Online: on || !known, HasSub: c.Sub != "", Info: c.Info}
 	if admin {
 		v.Main, v.Sub, v.User, v.HasPassword = c.Main, c.Sub, c.User, c.Pass != ""
 	}
@@ -289,18 +294,24 @@ func (s *Server) cameras(w http.ResponseWriter, r *http.Request) {
 	for _, c := range s.store.Cameras() {
 		out = append(out, s.view(c, u.Admin))
 	}
-	reply(w, 200, map[string]any{"now": time.Now().UnixMilli(), "cameras": out})
+	places := s.store.Places()
+	if places == nil {
+		places = []store.Place{}
+	}
+	reply(w, 200, map[string]any{"now": time.Now().UnixMilli(), "cameras": out, "places": places})
 }
 
 type cameraForm struct {
-	ID, Name, Place, TZ, Main, Sub, User, Password string
+	ID, Name, PlaceID, TZ, Main, Sub, User, Password string
+	// NewPlace asks for a place with this name, using TZ, to put the camera in.
+	NewPlace string
 }
 
 // camera turns a filled-in form into a camera. A login typed inside the address
 // is moved to its own place. A blank password keeps the saved one, but only for
 // the same host: a saved password is never sent anywhere new.
 func (s *Server) camera(f cameraForm) (store.Camera, error) {
-	c := store.Camera{ID: f.ID, Name: strings.TrimSpace(f.Name), Place: strings.TrimSpace(f.Place), TZ: f.TZ, User: f.User, Pass: f.Password}
+	c := store.Camera{ID: f.ID, Name: strings.TrimSpace(f.Name), PlaceID: f.PlaceID, TZ: f.TZ, User: f.User, Pass: f.Password}
 	main, user, pass, err := media.ParseAddress(f.Main)
 	if err != nil {
 		return c, err
@@ -382,11 +393,28 @@ func (s *Server) saveCamera(w http.ResponseWriter, r *http.Request) {
 		fail(w, code, err.Error())
 		return
 	}
-	if c.Name == "" || len(c.Name) > 80 || len(c.Place) > 80 {
+	if !goodName(c.Name) {
 		fail(w, 400, "bad_name")
 		return
 	}
-	if _, err := time.LoadLocation(c.TZ); err != nil || c.TZ == "" {
+	places := s.store.Places()
+	newPlace := store.Place{Name: strings.TrimSpace(f.NewPlace), TZ: c.TZ}
+	switch {
+	case newPlace.Name != "":
+		if err := checkPlace(newPlace); err != nil {
+			fail(w, 400, err.Error())
+			return
+		}
+		if slices.ContainsFunc(places, func(p store.Place) bool { return strings.EqualFold(p.Name, newPlace.Name) }) {
+			fail(w, 409, store.ErrNameTaken.Error())
+			return
+		}
+	case c.PlaceID != "":
+		if !slices.ContainsFunc(places, func(p store.Place) bool { return p.ID == c.PlaceID }) {
+			fail(w, 404, "place_not_found")
+			return
+		}
+	case !goodZone(c.TZ):
 		fail(w, 400, "bad_time_zone")
 		return
 	}
@@ -398,6 +426,17 @@ func (s *Server) saveCamera(w http.ResponseWriter, r *http.Request) {
 	} else if c, err = s.inspect(r.Context(), c); err != nil {
 		fail(w, 422, err.Error())
 		return
+	}
+	// Only now, so that a camera that fails its test doesn't leave a place behind.
+	if newPlace.Name != "" {
+		if newPlace, err = s.store.SavePlace(newPlace); errors.Is(err, store.ErrNameTaken) {
+			fail(w, 409, err.Error())
+			return
+		} else if err != nil {
+			s.broken(w, "save place", err)
+			return
+		}
+		c.PlaceID = newPlace.ID
 	}
 	if c, err = s.store.SaveCamera(c); err != nil {
 		s.broken(w, "save camera", err)
@@ -426,6 +465,77 @@ func (s *Server) deleteCamera(w http.ResponseWriter, r *http.Request) {
 	}
 	reply(w, 200, map[string]bool{"ok": true})
 }
+
+// order sorts the cameras.
+func (s *Server) order(w http.ResponseWriter, r *http.Request) {
+	var f struct{ Cameras []string }
+	if !read(w, r, &f) {
+		return
+	}
+	if err := s.store.OrderCameras(f.Cameras); errors.Is(err, store.ErrOrder) {
+		fail(w, 409, err.Error())
+		return
+	} else if err != nil {
+		s.broken(w, "order cameras", err)
+		return
+	}
+	reply(w, 200, map[string]bool{"ok": true})
+}
+
+/* places */
+
+func goodName(n string) bool { return n != "" && len(n) <= 80 }
+
+func goodZone(tz string) bool {
+	_, err := time.LoadLocation(tz)
+	return err == nil && tz != "" && tz != "Local"
+}
+
+func checkPlace(p store.Place) error {
+	if !goodName(p.Name) {
+		return errors.New("bad_place_name")
+	}
+	if !goodZone(p.TZ) {
+		return errors.New("bad_time_zone")
+	}
+	return nil
+}
+
+func (s *Server) savePlace(w http.ResponseWriter, r *http.Request) {
+	var f struct{ Name, TZ string }
+	if !read(w, r, &f) {
+		return
+	}
+	p := store.Place{ID: r.PathValue("id"), Name: strings.TrimSpace(f.Name), TZ: f.TZ}
+	if err := checkPlace(p); err != nil {
+		fail(w, 400, err.Error())
+		return
+	}
+	p, err := s.store.SavePlace(p)
+	switch {
+	case errors.Is(err, store.ErrNameTaken):
+		fail(w, 409, err.Error())
+	case errors.Is(err, store.ErrNotFound):
+		fail(w, 404, "place_not_found")
+	case err != nil:
+		s.broken(w, "save place", err)
+	default:
+		reply(w, 200, p)
+	}
+}
+
+func (s *Server) deletePlace(w http.ResponseWriter, r *http.Request) {
+	if err := s.store.DeletePlace(r.PathValue("id")); errors.Is(err, store.ErrNotFound) {
+		fail(w, 404, "place_not_found")
+		return
+	} else if err != nil {
+		s.broken(w, "delete place", err)
+		return
+	}
+	reply(w, 200, map[string]bool{"ok": true})
+}
+
+/* live */
 
 // watch hands a viewer's connection to go2rtc. The stream name comes from the
 // saved camera, never from the browser.

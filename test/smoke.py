@@ -70,23 +70,52 @@ def browser():
 
         page.click("nav [data-v=settings]")
         page.click(".fab")
-        for k, v in {"name": "Garden", "main": "rtsp://camera:8554/two", "user": "cam", "password": "p@ss/w#rd", "place": "Outside"}.items():
+        for k, v in {"name": "Garden", "main": "rtsp://camera:8554/two", "user": "cam", "password": "p@ss/w#rd"}.items():
             page.fill(f"#camera [name={k}]", v)
+        page.select_option("#camera [name=placeId]", "new")
+        page.fill("#camera [name=newPlace]", "Outside")
+        page.select_option("#camera [name=tz]", "Europe/Sofia")
         page.click("[data-a=test]")
         page.wait_for_function("() => document.querySelector('.ok').textContent.includes('1280')", timeout=30_000)
         shot("add-camera")
         page.click("#camera .pri")
         page.wait_for_function("() => document.querySelectorAll('.cam').length === 2", timeout=30_000)
         shot("settings")
-        page.click(".fab")
-        page.click(".chips button")
-        assert page.input_value("#camera [name=place]") == "Outside"
-        page.locator(".chips").scroll_into_view_if_needed()
-        shot("places")
+        names = lambda: page.locator("#order b").all_inner_texts()
+        assert names() == ["Pretend", "Garden"], names()
+
+        # A place's time zone reaches the clock of its cameras.
+        page.click(".t-places .open")
+        page.select_option("#place [name=tz]", "Asia/Tokyo")
+        shot("place")
+        page.click("#place .pri")
+        page.wait_for_function("() => document.querySelector('.t-places .open')?.textContent.includes('Tokyo') && document.querySelector('#dlg').hidden")
+        page.click(".cam .open >> nth=1")
+        assert "Asia/Tokyo" in page.inner_text("#placeTime") and page.is_hidden("#zone")
+        shot("edit-camera")
         page.click("[data-a=close]")
+
+        # Drag the second camera above the first, reload, then move it back with the keyboard.
+        grip, top = page.locator(".grip").nth(1).bounding_box(), page.locator(".grip").nth(0).bounding_box()
+        page.mouse.move(grip["x"] + 20, grip["y"] + 30)
+        page.mouse.down()
+        page.mouse.move(top["x"] + 20, top["y"] + 40, steps=5)
+        page.mouse.move(top["x"] + 20, top["y"] + 10, steps=5)
+        shot("dragging")
+        with page.expect_response("**/api/order") as r:
+            page.mouse.up()
+        assert r.value.ok and names() == ["Garden", "Pretend"], names()
+        page.reload()
+        page.wait_for_selector(".grip")
+        assert names() == ["Garden", "Pretend"], names()
+        with page.expect_response("**/api/order") as r:
+            page.locator(".grip").nth(0).press("ArrowDown")
+        assert r.value.ok and names() == ["Pretend", "Garden"], names()
         page.click("nav [data-v=live]")
         page.wait_for_function(playing, timeout=30_000)
         shot("grid")
+        clocks = [int(x[11:13]) for x in page.locator(".grid .ck").all_inner_texts()]
+        assert (clocks[1] - clocks[0]) % 24 in (7, 8), clocks  # Tokyo and Madrid
         page.click(".grid .pic >> nth=1")
         page.wait_for_function(playing, timeout=30_000)
         page.click("[data-a=sound]")
@@ -106,6 +135,10 @@ def browser():
         page.set_viewport_size({"width": 390, "height": 800})
         page.evaluate("() => localStorage.clear()")
         page.goto(BASE + "/#settings")
+        page.click("[data-a=tab][data-v=places]")
+        shot("phone-places")
+        page.click("[data-a=tab][data-v=cams]")
+        shot("phone-cameras")
         page.click("[data-a=tab][data-v=gen]")
         page.select_option("#lang", "bg")
         page.click("[data-a=theme][data-v=dark]")

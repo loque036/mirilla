@@ -18,6 +18,7 @@ const ICONS = {
   mute: icon('<path d="M4 9v6h4l5 4V5L8 9zM17 9l5 6M22 9l-5 6"/>'),
   full: icon('<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>'),
   photo: icon('<path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.500"/>'),
+  grip: icon('<path d="M5 9.500h14M5 14.500h14"/>'),
   plus: icon('<path d="M12 5v14M5 12h14"/>'),
 };
 
@@ -25,6 +26,7 @@ const DEFAULTS = { theme: 'system', hue: 265, lang: 'auto', clock: 'left', cols:
 let me = null;
 let prefs = { ...DEFAULTS };
 let cameras = [];
+let places = [];
 let clockShift = 0; // server time minus this device's time
 let place = '';
 let tab = 'cams';
@@ -82,7 +84,11 @@ async function loadCameras() {
   const d = await api('GET', 'cameras');
   clockShift = d.now - Date.now();
   cameras = d.cameras;
+  places = d.places;
 }
+
+const placeOf = (c) => places.find((p) => p.id === c.placeId);
+const zoneName = (tz) => tz.replaceAll('_', ' ');
 
 /* small pieces */
 
@@ -215,16 +221,16 @@ function draw() {
 }
 
 function drawLive() {
-  const places = [...new Set(cameras.map((c) => c.place).filter(Boolean))];
-  if (!places.includes(place)) place = '';
-  const shown = cameras.filter((c) => !place || c.place === place);
+  const used = places.filter((p) => cameras.some((c) => c.placeId === p.id));
+  if (!used.some((p) => p.id === place)) place = '';
+  const shown = cameras.filter((c) => !place || c.placeId === place);
   if (!cameras.length) {
     main.innerHTML = `<div class="none"><h1>${esc(t('empty_title'))}</h1><p class="soft">${esc(t(me.admin ? 'empty_text' : 'empty_guest'))}</p>
       ${me.admin ? `<button class="btn pri" data-a="edit" data-v="">${ICONS.plus}${esc(t('add_camera'))}</button>` : ''}</div>`;
     return;
   }
   main.innerHTML = `<div class="head"><h1>${esc(t('live'))}</h1>
-    ${places.length > 1 ? segment('place', place, [['', t('all')], ...places.map((p) => [p, p])], t('place')) : ''}
+    ${used.length > 1 ? segment('place', place, [['', t('all')], ...used.map((p) => [p.id, p.name])], t('place')) : ''}
     <div class="end"><span class="soft" id="count"></span>
       <button class="btn ic pcol" data-a="phoneCols" aria-label="${esc(t('per_row'))}">${prefs.phoneCols === 1 ? ICONS.live : ICONS.one}</button>
       <span class="cols">${segment('cols', prefs.cols, [[2, t('large')], [3, t('medium')], [4, t('small')]], t('size'))}</span></div></div>
@@ -266,12 +272,16 @@ const HUES = [[265, 'blue'], [195, 'teal'], [310, 'violet'], [5, 'rose']];
 
 function drawSettings() {
   main.innerHTML = `<div class="head"><h1>${esc(t('settings'))}</h1>
-    <span class="stab">${segment('tab', tab, [['cams', t('cameras')], ['gen', t('general')]], t('settings'))}</span>
+    <span class="stab">${segment('tab', tab, [['cams', t('cameras')], ['places', t('places')], ['gen', t('general')]], t('settings'))}</span>
     <div class="end ${tab}">${me.admin ? `<button class="fab" data-a="edit" data-v="">${ICONS.plus}${esc(t('add_camera'))}</button>` : ''}</div></div>
-    <div class="two s-${tab}"><section><h2 class="gap">${esc(t('cameras'))}</h2><div class="cams">${cameras
-      .map((c) => `<button class="cam" ${me.admin ? '' : 'disabled'} data-a="edit" data-v="${c.id}"><span class="dot ${c.online ? '' : 'no'}"></span><span><b>${esc(c.name)}</b><br><span class="soft sm">${esc([c.place, c.online ? streamText(c.info) : t('offline_title')].filter(Boolean).join(' · '))}</span></span>${me.admin ? ICONS.next : ''}</button>`)
-      .join('') || `<p class="soft">${esc(t('empty_title'))}</p>`}</div></section>
-    <section>
+    <div class="two s-${tab}"><div>
+      <section class="t-cams"><h2 class="gap">${esc(t('cameras'))}</h2><div class="cams" id="order">${cameras
+        .map((c) => `<div class="cam" data-id="${c.id}">${me.admin && cameras.length > 1 ? `<button class="grip" data-a="grip" data-v="${c.id}" aria-label="${esc(t('move_camera', { name: c.name }))}">${ICONS.grip}</button>` : ''}<button class="open" ${me.admin ? '' : 'disabled'} data-a="edit" data-v="${c.id}"><span class="dot ${c.online ? '' : 'no'}"></span><span><b>${esc(c.name)}</b><br><span class="soft sm">${esc([placeOf(c)?.name, c.online ? streamText(c.info) : t('offline_title')].filter(Boolean).join(' · '))}</span></span>${me.admin ? ICONS.next : ''}</button></div>`)
+        .join('') || `<p class="soft">${esc(t('empty_title'))}</p>`}</div></section>
+      <section class="t-places"><div class="row gap"><h2>${esc(t('places'))}</h2>${me.admin ? `<button class="btn push" data-a="editPlace" data-v="">${ICONS.plus}${esc(t('add_place'))}</button>` : ''}</div><div class="cams">${places
+        .map((p) => `<div class="cam"><button class="open two-col" ${me.admin ? '' : 'disabled'} data-a="editPlace" data-v="${p.id}"><span><b>${esc(p.name)}</b><br><span class="soft sm">${esc(`${zoneName(p.tz)} · ${t('camera_count', { n: cameras.filter((c) => c.placeId === p.id).length })}`)}</span></span>${me.admin ? ICONS.next : ''}</button></div>`)
+        .join('') || `<p class="soft">${esc(t('no_places'))}</p>`}</div></section></div>
+    <section class="t-gen">
       <div class="card"><h2>${esc(t('clock'))}</h2>${segment('clock', prefs.clock, [['left', t('left')], ['right', t('right')], ['off', t('off')]], t('clock'))}<p class="soft sm under">${esc(t('clock_note'))}</p></div>
       <div class="card"><h2>${esc(t('appearance'))}</h2><p class="lb">${esc(t('theme'))}</p>${segment('theme', prefs.theme, [['system', t('automatic')], ['light', t('light')], ['dark', t('dark')]], t('theme'))}
         <p class="lb over">${esc(t('colour'))}</p><div class="hue" role="group" aria-label="${esc(t('colour'))}">${HUES.map(([h, n]) => `<button data-a="hue" data-v="${h}" aria-label="${esc(t(n))}" aria-pressed="${prefs.hue === h}"></button>`).join('')}</div></div>
@@ -297,11 +307,112 @@ function drawGate(setup) {
 
 /* adding and changing cameras */
 
-function editCamera(c) {
+function zoneField(tz, note = '') {
   const zones = Intl.supportedValuesOf?.('timeZone') || [];
-  const here = c?.tz || Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const here = tz || Intl.DateTimeFormat().resolvedOptions().timeZone;
   if (!zones.includes(here)) zones.unshift(here);
-  const places = [...new Set(cameras.map((x) => x.place).filter(Boolean))];
+  return `<label class="f" id="zone">${esc(t('time_zone'))}<select name="tz">${zones.map((z) => `<option value="${esc(z)}" ${z === here ? 'selected' : ''}>${esc(zoneName(z))}</option>`).join('')}</select>${note && `<small>${esc(t(note))}</small>`}</label>`;
+}
+
+// A camera in a place follows the place's time; only others choose their own.
+function placeChosen() {
+  const { placeId, newPlace } = $('#camera').elements;
+  const p = places.find((x) => x.id === placeId.value);
+  const isNew = placeId.value === 'new';
+  $('#newPlace').hidden = !isNew;
+  newPlace.required = isNew;
+  $('#zone').hidden = !!p;
+  $('#placeTime').textContent = p ? t('place_sets_time', { tz: zoneName(p.tz) }) : '';
+}
+
+const cameraForm = (f) => (f.placeId === 'new' ? { ...f, placeId: '' } : { ...f, newPlace: '' });
+
+function editPlace(p) {
+  dialog(`<form id="place" data-id="${p?.id || ''}"><h2 id="dt">${esc(p ? p.name : t('add_place'))}</h2>
+    <label class="f">${esc(t('name'))}<input type="text" name="name" value="${esc(p?.name)}" required maxlength="40" autocomplete="off"></label>
+    ${zoneField(p?.tz, 'place_clock')}
+    <div class="err" role="alert"></div>
+    <div class="acts">${p ? `<button type="button" class="btn danger pushed" data-a="removePlace" data-v="${p.id}">${esc(t('remove'))}</button>` : ''}
+    <button type="button" class="btn" data-a="close">${esc(t('cancel'))}</button><button class="btn pri">${esc(t('save'))}</button></div></form>`);
+}
+
+/* changing the order of cameras: drag the handle, or focus it and use the arrow keys */
+
+let dragged = false;
+
+async function saveOrder() {
+  const ids = $$('#order .cam').map((e) => e.dataset.id);
+  if (ids.join() === cameras.map((c) => c.id).join()) return;
+  const before = cameras;
+  cameras = ids.map((id) => cameras.find((c) => c.id === id));
+  try {
+    await api('PUT', 'order', { cameras: ids });
+  } catch (e) {
+    cameras = before;
+    toast(errorText(e));
+    await loadCameras().catch(() => {});
+    draw();
+  }
+}
+
+document.addEventListener('pointerdown', (e) => {
+  const grip = e.target.closest('.grip');
+  if (!grip || e.button) return;
+  const row = grip.closest('.cam');
+  dragged = false;
+  let y = e.clientY;
+  const move = (ev) => {
+    if (ev.pointerId !== e.pointerId) return;
+    y = ev.clientY;
+    if (!dragged && Math.abs(y - e.clientY) < 5) return;
+    dragged = true;
+    row.classList.add('drag');
+    settle();
+  };
+  // The other rows move around this one: moving the row itself would end the drag.
+  const settle = () => {
+    for (let n; (n = row.previousElementSibling) && y < middle(n); ) row.after(n);
+    for (let n; (n = row.nextElementSibling) && y > middle(n); ) row.before(n);
+  };
+  const middle = (el) => {
+    const r = el.getBoundingClientRect();
+    return r.top + r.height / 2;
+  };
+  const scroll = setInterval(() => {
+    if (!dragged) return;
+    const r = main.getBoundingClientRect();
+    if (y < r.top + 60) main.scrollTop -= 10;
+    else if (y > r.bottom - 60) main.scrollTop += 10;
+    else return;
+    settle();
+  }, 16);
+  const end = (ev) => {
+    if (ev.pointerId !== e.pointerId) return;
+    clearInterval(scroll);
+    removeEventListener('pointermove', move);
+    removeEventListener('pointerup', end);
+    removeEventListener('pointercancel', end);
+    row.classList.remove('drag');
+    if (dragged) saveOrder();
+  };
+  addEventListener('pointermove', move);
+  addEventListener('pointerup', end);
+  addEventListener('pointercancel', end);
+});
+
+function moveByKey(grip, up) {
+  const row = grip.closest('.cam');
+  const n = up ? row.previousElementSibling : row.nextElementSibling;
+  if (!n) return;
+  if (up) row.after(n);
+  else row.before(n);
+  row.scrollIntoView({ block: 'nearest' });
+  const rows = $$('#order .cam');
+  toast(t('moved', { name: $('b', row).textContent, n: rows.indexOf(row) + 1, all: rows.length }));
+  saveOrder();
+}
+
+function editCamera(c) {
   const field = (name, label, value, note = '', extra = '') =>
     `<label class="f">${esc(t(label))}<input type="text" name="${name}" value="${esc(value)}" autocomplete="off" ${extra}>${note && `<small>${esc(t(note))}</small>`}</label>`;
   dialog(`<form id="camera" data-id="${c?.id || ''}"><h2 id="dt">${esc(c ? c.name : t('add_camera'))}</h2>
@@ -310,11 +421,13 @@ function editCamera(c) {
     ${field('sub', 'low_address', c?.sub, 'low_address_note', 'placeholder="rtsp://192.168.1.20/stream2" autocapitalize="none" spellcheck="false"')}
     <div class="pair">${field('user', 'camera_user', c?.user, '', 'autocapitalize="none" spellcheck="false"')}
     <label class="f">${esc(t('password'))}<input type="password" name="password" autocomplete="new-password" placeholder="${c?.hasPassword ? '••••••••' : ''}">${c?.hasPassword ? `<small>${esc(t('password_kept'))}</small>` : ''}</label></div>
-    <div class="pair"><div>${field('place', 'place', c?.place, 'place_note', 'maxlength="40"')}${places.length ? `<div class="chips" role="group" aria-label="${esc(t('place'))}">${places.map((p) => `<button type="button" data-a="usePlace" data-v="${esc(p)}">${esc(p)}</button>`).join('')}</div>` : ''}</div>
-    <label class="f">${esc(t('time_zone'))}<select name="tz">${zones.map((z) => `<option ${z === here ? 'selected' : ''}>${esc(z)}</option>`).join('')}</select></label></div>
+    <div class="pair"><label class="f">${esc(t('place'))}<select name="placeId"><option value="">${esc(t('no_place'))}</option>${places.map((p) => `<option value="${p.id}" ${p.id === c?.placeId ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}<option value="new">${esc(t('new_place'))}</option></select><small id="placeTime"></small></label>
+    <label class="f" id="newPlace">${esc(t('place_name'))}<input type="text" name="newPlace" maxlength="40" autocomplete="off"></label></div>
+    ${zoneField(c?.tz)}
     <div class="err" role="alert"></div><div class="ok" role="status"></div>
     <div class="acts">${c ? `<button type="button" class="btn danger pushed" data-a="remove" data-v="${c.id}">${esc(t('remove'))}</button>` : ''}
     <button type="button" class="btn" data-a="test">${esc(t('test'))}</button><button type="button" class="btn" data-a="close">${esc(t('cancel'))}</button><button class="btn pri">${esc(t('save'))}</button></div></form>`);
+  placeChosen();
 }
 
 async function busy(form, button, work) {
@@ -382,10 +495,26 @@ const actions = {
   clock: (v) => (setPref('clock', v), draw()),
   edit: (v) => editCamera(cameras.find((c) => c.id === v)),
   close: closeDialog,
-  usePlace: (v, b) => (b.closest('form').elements.place.value = v),
+  grip: () => {
+    if (!dragged) toast(t('move_hint'));
+    dragged = false;
+  },
+  editPlace: (v) => editPlace(places.find((p) => p.id === v)),
+  removePlace: (v) => {
+    const p = places.find((x) => x.id === v);
+    closeDialog();
+    dialog(`<h2 id="dt">${esc(t('remove_title', { name: p.name }))}</h2><p>${esc(t('remove_place_text'))}</p>
+      <div class="acts"><button class="btn" data-a="close">${esc(t('cancel'))}</button><button class="btn danger" data-a="removePlaceNow" data-v="${v}">${esc(t('remove'))}</button></div>`);
+  },
+  removePlaceNow: async (v) => {
+    await api('DELETE', 'places/' + v);
+    closeDialog();
+    await loadCameras();
+    draw();
+  },
   test: (_, b) => {
     const form = b.closest('form');
-    if (form.reportValidity()) busy(form, b, async (f) => describe(await api('POST', 'test', { ...f, id: form.dataset.id })));
+    if (form.reportValidity()) busy(form, b, async (f) => describe(await api('POST', 'test', { ...cameraForm(f), id: form.dataset.id })));
   },
   remove: (v) => {
     const c = cameras.find((x) => x.id === v);
@@ -461,7 +590,15 @@ document.addEventListener('submit', (e) => {
   } else if (form.id === 'camera') {
     const id = form.dataset.id;
     busy(form, button, async (f) => {
-      await api(id ? 'PUT' : 'POST', id ? 'cameras/' + id : 'cameras', f);
+      await api(id ? 'PUT' : 'POST', id ? 'cameras/' + id : 'cameras', cameraForm(f));
+      await loadCameras();
+      closeDialog();
+      draw();
+    });
+  } else if (form.id === 'place') {
+    const id = form.dataset.id;
+    busy(form, button, async (f) => {
+      await api(id ? 'PUT' : 'POST', id ? 'places/' + id : 'places', f);
       await loadCameras();
       closeDialog();
       draw();
@@ -470,6 +607,7 @@ document.addEventListener('submit', (e) => {
 });
 
 document.addEventListener('change', async (e) => {
+  if (e.target.name === 'placeId') return placeChosen();
   if (e.target.id !== 'lang') return;
   setPref('lang', e.target.value);
   await setLanguage(prefs.lang);
@@ -478,6 +616,10 @@ document.addEventListener('change', async (e) => {
 });
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && !$('#dlg').hidden) closeDialog();
+  if (e.target.matches?.('.grip') && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+    e.preventDefault();
+    moveByKey(e.target, e.key === 'ArrowUp');
+  }
 });
 window.addEventListener('hashchange', () => {
   draw();

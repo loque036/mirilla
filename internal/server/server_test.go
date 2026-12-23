@@ -68,7 +68,7 @@ type m = map[string]string
 
 func TestLoginIsNeeded(t *testing.T) {
 	c, _, _ := start(t)
-	for _, x := range [][2]string{{"GET", "/api/cameras"}, {"POST", "/api/cameras"}, {"POST", "/api/test"}, {"PUT", "/api/prefs"}, {"GET", "/api/live/x/main"}, {"DELETE", "/api/cameras/x"}} {
+	for _, x := range [][2]string{{"GET", "/api/cameras"}, {"POST", "/api/cameras"}, {"POST", "/api/test"}, {"PUT", "/api/prefs"}, {"GET", "/api/live/x/main"}, {"DELETE", "/api/cameras/x"}, {"PUT", "/api/order"}, {"POST", "/api/places"}, {"PUT", "/api/places/x"}, {"DELETE", "/api/places/x"}} {
 		c.do(x[0], x[1], m{}, 401)
 	}
 	c.do("POST", "/api/setup", m{"name": "ana", "password": "short"}, 400)
@@ -147,4 +147,40 @@ func TestInterfaceIsServed(t *testing.T) {
 			t.Errorf("%s: %v %v", p, res.StatusCode, err)
 		}
 	}
+}
+
+func TestPlaces(t *testing.T) {
+	c, _, f := start(t)
+	c.do("POST", "/api/setup", m{"name": "ana", "password": "long enough"}, 200)
+	places := func() []any { return c.do("GET", "/api/cameras", nil, 200)["places"].([]any) }
+
+	// A camera that fails its test must not leave its new place behind.
+	cam := m{"name": "Door", "newPlace": "Home", "tz": "Europe/Madrid", "main": "rtsp://u:wrong@10.0.0.5/1"}
+	c.do("POST", "/api/cameras", cam, 422)
+	if n := len(places()); n != 0 {
+		t.Fatalf("%d places left behind", n)
+	}
+	cam["main"] = "rtsp://u:secret@10.0.0.5/1"
+	got := c.do("POST", "/api/cameras", cam, 200)
+	id, place := got["id"].(string), got["placeId"].(string)
+	if place == "" || got["tz"] != "Europe/Madrid" {
+		t.Fatalf("got %v", got)
+	}
+	c.do("POST", "/api/cameras", cam, 409) // the place exists now
+
+	c.do("PUT", "/api/places/"+place, m{"name": "House", "tz": "Europe/Sofia"}, 200)
+	c.do("PUT", "/api/places/"+place, m{"name": "House", "tz": "Nowhere/Land"}, 400)
+	c.do("PUT", "/api/places/"+place, m{"name": " ", "tz": "UTC"}, 400)
+	c.do("PUT", "/api/places/nope", m{"name": "X", "tz": "UTC"}, 404)
+	c.do("POST", "/api/places", m{"name": "house", "tz": "UTC"}, 409)
+	c.do("POST", "/api/cameras", m{"name": "x", "placeId": "nope", "main": "rtsp://u:secret@10.0.0.5/1"}, 404)
+
+	got = c.do("PUT", "/api/cameras/"+id, m{"name": "Door", "placeId": place, "tz": "UTC", "main": "rtsp://10.0.0.5/1", "user": "u"}, 200)
+	if got["tz"] != "Europe/Sofia" || f.applied != 1 {
+		t.Fatalf("got %v, applied %d", got, f.applied)
+	}
+	c.do("PUT", "/api/order", map[string][]string{"cameras": {id}}, 200)
+	c.do("PUT", "/api/order", map[string][]string{"cameras": {}}, 409)
+	c.do("DELETE", "/api/places/"+place, nil, 200)
+	c.do("DELETE", "/api/places/"+place, nil, 404)
 }
