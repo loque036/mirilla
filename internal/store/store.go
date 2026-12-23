@@ -46,6 +46,10 @@ type Camera struct {
 	Pass     string `json:"pass,omitempty"`
 	Info     Info   `json:"info"`
 	SubInf   Info   `json:"subInfo"`
+	// Shape is how the picture is shown: "16:9", "4:3", or empty for its own.
+	// Fit says how to get it into another shape: whole, crop or stretch.
+	Shape string `json:"shape,omitempty"`
+	Fit   string `json:"fit,omitempty"`
 }
 
 // Place groups cameras, usually a house, and sets the time on their clocks.

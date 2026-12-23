@@ -117,12 +117,13 @@
   "error_bad_place_name": "Ponle un nombre al lugar.",
   "error_place_not_found": "Ese lugar ya no existe. Recarga la página.",
   "error_order_changed": "Las cámaras han cambiado mientras tanto. Inténtalo de nuevo.",
-  "shape": "Forma de todas las cámaras",
-  "other_shape": "Cámaras con otra forma",
+  "shape": "Forma de la imagen",
   "whole": "Entera",
   "crop": "Recortar",
   "stretch": "Estirar",
   "whole_note": "Muestra todo, con franjas vacías en los bordes de la cuadrícula.",
   "crop_note": "Llena el marco, pero oculta parte de la imagen en los bordes.",
-  "stretch_note": "Llena el marco y muestra todo, algo deformado."
+  "stretch_note": "Llena el marco y muestra todo, algo deformado.",
+  "fit": "Cómo encajarla",
+  "original": "Original"
 }

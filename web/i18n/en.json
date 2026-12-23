@@ -117,12 +117,13 @@
   "error_bad_place_name": "Give the place a name.",
   "error_place_not_found": "That place no longer exists. Reload the page.",
   "error_order_changed": "The cameras changed in the meantime. Try again.",
-  "shape": "Shape of all cameras",
-  "other_shape": "Cameras with another shape",
+  "shape": "Picture shape",
   "whole": "Whole",
   "crop": "Crop",
   "stretch": "Stretch",
   "whole_note": "Shows everything, with empty bars at the edges of the grid.",
   "crop_note": "Fills the frame, but hides part of the picture at the edges.",
-  "stretch_note": "Fills the frame and shows everything, a little distorted."
+  "stretch_note": "Fills the frame and shows everything, a little distorted.",
+  "fit": "How to fit it",
+  "original": "Original"
 }

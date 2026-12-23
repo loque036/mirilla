@@ -22,7 +22,7 @@ const ICONS = {
   plus: icon('<path d="M12 5v14M5 12h14"/>'),
 };
 
-const DEFAULTS = { theme: 'system', hue: 265, lang: 'auto', clock: 'left', shape: '16:9', fit: 'whole', cols: 3, phoneCols: 1 };
+const DEFAULTS = { theme: 'system', hue: 265, lang: 'auto', clock: 'left', cols: 3, phoneCols: 1 };
 const SHAPES = { '16:9': 16 / 9, '4:3': 4 / 3 };
 let me = null;
 let prefs = { ...DEFAULTS };
@@ -74,14 +74,11 @@ function setPref(key, value) {
   if (me) saving = setTimeout(() => api('PUT', 'prefs', prefs).catch((e) => toast(errorText(e))), 600);
 }
 
-const shape = () => SHAPES[prefs.shape] || SHAPES['16:9'];
-
 function applyPrefs() {
   if (prefs.theme === 'system') delete root.dataset.th;
   else root.dataset.th = prefs.theme;
   root.style.setProperty('--h', Number(prefs.hue));
-  main.className = `${prefs.clock} fit-${prefs.fit}`;
-  root.style.setProperty('--shape', shape());
+  main.className = prefs.clock;
 }
 
 async function loadCameras() {
@@ -138,8 +135,14 @@ const tick = () => $$('.ck').forEach((e) => (e.textContent = clock(e.dataset.tz)
 
 /* live pictures */
 
+// Width divided by height: as the camera sends it, and as it should be shown.
+const ownShape = (c) => c?.info.width / c?.info.height || SHAPES['16:9'];
+const shapeOf = (c) => SHAPES[c.shape] || ownShape(c);
+const alike = (a, b) => Math.abs(a / b - 1) < 0.03;
+const frame = (box, c, shape = shapeOf(c)) => box.style.setProperty('--shape', shape);
+
 const picture = (c, name) => `
-  <video ${Math.abs(c.info.width / c.info.height / shape() - 1) < 0.03 ? 'class="near"' : ''} muted playsinline></video>
+  <video ${alike(ownShape(c), shapeOf(c)) ? 'class="near"' : ''} muted playsinline></video>
   <span class="wait"></span><span class="msg" hidden></span>
   <span class="ck" data-tz="${esc(c.tz)}"></span>
   ${name ? `<span class="nm"><span>${esc(c.name)}</span></span>` : ''}`;
@@ -239,9 +242,10 @@ function drawLive() {
       <button class="btn ic pcol" data-a="phoneCols" aria-label="${esc(t('per_row'))}">${prefs.phoneCols === 1 ? ICONS.live : ICONS.one}</button>
       <span class="cols">${segment('cols', prefs.cols, [[2, t('large')], [3, t('medium')], [4, t('small')]], t('size'))}</span></div></div>
     <div class="grid ${prefs.phoneCols === 2 ? 'p2' : ''}">${shown
-      .map((c) => `<button class="pic" data-a="open" data-v="${c.id}" aria-label="${esc(t('open_camera', { name: c.name }))}">${picture(c, true)}</button>`)
+      .map((c) => `<button class="pic fit-${c.fit}" data-a="open" data-v="${c.id}" aria-label="${esc(t('open_camera', { name: c.name }))}">${picture(c, true)}</button>`)
       .join('')}</div>`;
   $('.grid').style.setProperty('--n', prefs.cols);
+  $$('.grid .pic').forEach((e, i) => frame(e, shown[i]));
   count();
   playGrid();
 }
@@ -261,15 +265,15 @@ function drawCamera(c) {
   const q = c.hasSub ? quality : 'main';
   main.innerHTML = `<div class="head"><button class="btn ic" data-a="go" data-v="live" aria-label="${esc(t('back'))}">${ICONS.back}</button><h1>${esc(c.name)}</h1>
     ${c.hasSub ? `<div class="end">${segment('quality', q, [['main', t('full_quality')], ['sub', t('data_saver')]], t('quality'))}</div>` : ''}</div>
-    <div class="pic big" id="big">${picture(c)}</div>
+    <div class="pic big fit-${c.fit}" id="big">${picture(c)}</div>
     <div class="tool">
       <button class="btn" data-a="sound" ${i.audio ? '' : 'disabled'} aria-pressed="${sound}" aria-label="${esc(t('sound'))}">${sound && i.audio ? ICONS.sound : ICONS.mute}<span class="txt">${esc(t(!i.audio ? 'no_sound' : sound ? 'sound_on' : 'sound_off'))}</span></button>
       <button class="btn" data-a="photo" aria-label="${esc(t('save_picture'))}">${ICONS.photo}<span class="txt">${esc(t('save_picture'))}</span></button>
       <button class="btn" data-a="full" aria-label="${esc(t('full_screen'))}">${ICONS.full}<span class="txt">${esc(t('full_screen'))}</span></button>
       <span class="row push"><button class="btn ic" data-a="step" data-v="-1" aria-label="${esc(t('previous'))}">${ICONS.back}</button><button class="btn ic" data-a="step" data-v="1" aria-label="${esc(t('next'))}">${ICONS.next}</button></span>
     </div><p class="soft sm" id="note">${esc(q === 'main' ? streamText(i) : t('low_note'))}</p>`;
-  // Shown whole, a single camera gets a frame of its own shape, without bars.
-  if (prefs.fit === 'whole' && i.height) $('#big').style.setProperty('--shape', i.width / i.height);
+  // Shown whole, a single camera needs no bars: there is nothing to line up with.
+  frame($('#big'), c, c.fit === 'whole' ? ownShape(c) : shapeOf(c));
   play($('#big'), c, q);
   $('#big video').muted = !(sound && i.audio);
 }
@@ -288,8 +292,6 @@ function drawSettings() {
         .map((p) => `<div class="cam"><button class="open two-col" ${me.admin ? '' : 'disabled'} data-a="editPlace" data-v="${p.id}"><span><b>${esc(p.name)}</b><br><span class="soft sm">${esc(`${zoneName(p.tz)} · ${t('camera_count', { n: cameras.filter((c) => c.placeId === p.id).length })}`)}</span></span>${me.admin ? ICONS.next : ''}</button></div>`)
         .join('') || `<p class="soft">${esc(t('no_places'))}</p>`}</div></section></div>
     <section class="t-gen">
-      <div class="card"><h2>${esc(t('picture'))}</h2><p class="lb">${esc(t('shape'))}</p>${segment('shape', prefs.shape, Object.keys(SHAPES).map((s) => [s, s]), t('shape'))}
-        <p class="lb over">${esc(t('other_shape'))}</p>${segment('fit', prefs.fit, [['whole', t('whole')], ['crop', t('crop')], ['stretch', t('stretch')]], t('other_shape'))}<p class="soft sm under">${esc(t(`${prefs.fit}_note`))}</p></div>
       <div class="card"><h2>${esc(t('clock'))}</h2>${segment('clock', prefs.clock, [['left', t('left')], ['right', t('right')], ['off', t('off')]], t('clock'))}<p class="soft sm under">${esc(t('clock_note'))}</p></div>
       <div class="card"><h2>${esc(t('appearance'))}</h2><p class="lb">${esc(t('theme'))}</p>${segment('theme', prefs.theme, [['system', t('automatic')], ['light', t('light')], ['dark', t('dark')]], t('theme'))}
         <p class="lb over">${esc(t('colour'))}</p><div class="hue" role="group" aria-label="${esc(t('colour'))}">${HUES.map(([h, n]) => `<button data-a="hue" data-v="${h}" aria-label="${esc(t(n))}" aria-pressed="${prefs.hue === h}"></button>`).join('')}</div></div>
@@ -331,6 +333,14 @@ function placeChosen() {
   newPlace.required = isNew;
   $('#zone').hidden = !!p;
   $('#placeTime').textContent = p ? t('place_sets_time', { tz: zoneName(p.tz) }) : '';
+}
+
+// How to fit only matters when the camera's own shape is a different one.
+function shapeChosen() {
+  const { shape, fit } = $('#camera').elements;
+  const c = cameras.find((x) => x.id === $('#camera').dataset.id);
+  $('#fit').hidden = !shape.value || (!!c && alike(ownShape(c), SHAPES[shape.value]));
+  $('#fitNote').textContent = t(`${fit.value}_note`);
 }
 
 const cameraForm = (f) => (f.placeId === 'new' ? { ...f, placeId: '' } : { ...f, newPlace: '' });
@@ -432,10 +442,13 @@ function editCamera(c) {
     <div class="pair"><label class="f">${esc(t('place'))}<select name="placeId"><option value="">${esc(t('no_place'))}</option>${places.map((p) => `<option value="${p.id}" ${p.id === c?.placeId ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}<option value="new">${esc(t('new_place'))}</option></select><small id="placeTime"></small></label>
     <label class="f" id="newPlace">${esc(t('place_name'))}<input type="text" name="newPlace" maxlength="40" autocomplete="off"></label></div>
     ${zoneField(c?.tz)}
+    <div class="pair"><label class="f">${esc(t('shape'))}<select name="shape">${['', ...Object.keys(SHAPES)].map((s) => `<option value="${s}" ${s === (c?.shape || '') ? 'selected' : ''}>${esc(s || t('original'))}</option>`).join('')}</select></label>
+    <label class="f" id="fit">${esc(t('fit'))}<select name="fit">${['stretch', 'crop', 'whole'].map((f) => `<option value="${f}" ${f === c?.fit ? 'selected' : ''}>${esc(t(f))}</option>`).join('')}</select><small id="fitNote"></small></label></div>
     <div class="err" role="alert"></div><div class="ok" role="status"></div>
     <div class="acts">${c ? `<button type="button" class="btn danger pushed" data-a="remove" data-v="${c.id}">${esc(t('remove'))}</button>` : ''}
     <button type="button" class="btn" data-a="test">${esc(t('test'))}</button><button type="button" class="btn" data-a="close">${esc(t('cancel'))}</button><button class="btn pri">${esc(t('save'))}</button></div></form>`);
   placeChosen();
+  shapeChosen();
 }
 
 async function busy(form, button, work) {
@@ -501,8 +514,6 @@ const actions = {
   theme: (v) => (setPref('theme', v), draw()),
   hue: (v) => (setPref('hue', +v), draw()),
   clock: (v) => (setPref('clock', v), draw()),
-  shape: (v) => (setPref('shape', v), draw()),
-  fit: (v) => (setPref('fit', v), draw()),
   edit: (v) => editCamera(cameras.find((c) => c.id === v)),
   close: closeDialog,
   grip: () => {
@@ -618,6 +629,7 @@ document.addEventListener('submit', (e) => {
 
 document.addEventListener('change', async (e) => {
   if (e.target.name === 'placeId') return placeChosen();
+  if (e.target.name === 'shape' || e.target.name === 'fit') return shapeChosen();
   if (e.target.id !== 'lang') return;
   setPref('lang', e.target.value);
   await setLanguage(prefs.lang);

@@ -118,6 +118,17 @@ func TestCameraLife(t *testing.T) {
 	if f.applied != 1 {
 		t.Fatal("renaming restarted the stream")
 	}
+	// Neither does changing its shape.
+	edit["shape"], edit["fit"] = "16:9", "stretch"
+	if got := c.do("PUT", "/api/cameras/"+id, edit, 200); got["shape"] != "16:9" || got["fit"] != "stretch" || f.applied != 1 {
+		t.Fatalf("got %v, applied %d", got, f.applied)
+	}
+	edit["shape"] = "7:1"
+	c.do("PUT", "/api/cameras/"+id, edit, 400)
+	edit["shape"] = ""
+	if got := c.do("PUT", "/api/cameras/"+id, edit, 200); got["shape"] != "" || got["fit"] != "" {
+		t.Fatalf("got %v", got)
+	}
 	// The saved password is not sent to a new host, for either stream.
 	edit["main"] = "rtsp://10.6.6.6/stream1"
 	if e := c.do("PUT", "/api/cameras/"+id, edit, 400); e["error"] != "password_again" {

@@ -275,13 +275,15 @@ type cameraView struct {
 	Sub         string     `json:"sub,omitempty"`
 	User        string     `json:"user,omitempty"`
 	HasPassword bool       `json:"hasPassword,omitempty"`
+	Shape       string     `json:"shape"`
+	Fit         string     `json:"fit"`
 }
 
 func (s *Server) view(c store.Camera, admin bool) cameraView {
 	s.mu.Lock()
 	on, known := s.online[c.ID]
 	s.mu.Unlock()
-	v := cameraView{ID: c.ID, Name: c.Name, PlaceID: c.PlaceID, TZ: c.TZ, Online: on || !known, HasSub: c.Sub != "", Info: c.Info}
+	v := cameraView{ID: c.ID, Name: c.Name, PlaceID: c.PlaceID, TZ: c.TZ, Online: on || !known, HasSub: c.Sub != "", Info: c.Info, Shape: c.Shape, Fit: c.Fit}
 	if admin {
 		v.Main, v.Sub, v.User, v.HasPassword = c.Main, c.Sub, c.User, c.Pass != ""
 	}
@@ -304,14 +306,15 @@ func (s *Server) cameras(w http.ResponseWriter, r *http.Request) {
 type cameraForm struct {
 	ID, Name, PlaceID, TZ, Main, Sub, User, Password string
 	// NewPlace asks for a place with this name, using TZ, to put the camera in.
-	NewPlace string
+	NewPlace   string
+	Shape, Fit string
 }
 
 // camera turns a filled-in form into a camera. A login typed inside the address
 // is moved to its own place. A blank password keeps the saved one, but only for
 // the same host: a saved password is never sent anywhere new.
 func (s *Server) camera(f cameraForm) (store.Camera, error) {
-	c := store.Camera{ID: f.ID, Name: strings.TrimSpace(f.Name), PlaceID: f.PlaceID, TZ: f.TZ, User: f.User, Pass: f.Password}
+	c := store.Camera{ID: f.ID, Name: strings.TrimSpace(f.Name), PlaceID: f.PlaceID, TZ: f.TZ, User: f.User, Pass: f.Password, Shape: f.Shape, Fit: f.Fit}
 	main, user, pass, err := media.ParseAddress(f.Main)
 	if err != nil {
 		return c, err
@@ -395,6 +398,12 @@ func (s *Server) saveCamera(w http.ResponseWriter, r *http.Request) {
 	}
 	if !goodName(c.Name) {
 		fail(w, 400, "bad_name")
+		return
+	}
+	if c.Shape == "" {
+		c.Fit = ""
+	} else if !slices.Contains([]string{"16:9", "4:3"}, c.Shape) || !slices.Contains([]string{"whole", "crop", "stretch"}, c.Fit) {
+		fail(w, 400, "bad_request")
 		return
 	}
 	places := s.store.Places()

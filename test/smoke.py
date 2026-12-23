@@ -117,24 +117,36 @@ def browser():
         clocks = [int(x[11:13]) for x in page.locator(".grid .ck").all_inner_texts()]
         assert (clocks[1] - clocks[0]) % 24 in (7, 8), clocks  # Tokyo and Madrid
 
-        # "Pretend" is 4:3 and "Garden" 16:9. Try every shape and fit, in the grid and alone.
-        look = """s => { const p = document.querySelector(s), r = p.getBoundingClientRect();
-            return [Math.round(r.width / r.height * 100) / 100, getComputedStyle(p.querySelector('video')).objectFit] }"""
-        for shape, fit, grid, alone in [("4:3", "crop", [1.33, "cover"], [1.33, "cover"]),
+        # "Pretend" is 4:3 and "Garden" 16:9. Changing one must not touch the other.
+        look = """s => [...document.querySelectorAll(s)].map(p => { const r = p.getBoundingClientRect();
+            return [Math.round(r.width / r.height * 100) / 100, getComputedStyle(p.querySelector('video')).objectFit] })"""
+        for shape, fit, grid, alone in [("16:9", "crop", [1.78, "cover"], [1.78, "cover"]),
                                         ("16:9", "stretch", [1.78, "fill"], [1.78, "fill"]),
-                                        ("16:9", "whole", [1.78, "contain"], [1.33, "contain"])]:
+                                        ("16:9", "whole", [1.78, "contain"], [1.33, "contain"]),
+                                        ("4:3", None, [1.33, None], [1.33, None]),
+                                        ("", None, [1.33, "cover"], [1.33, "cover"])]:
             page.click("nav [data-v=settings]")
-            page.click(f"[data-a=shape][data-v='{shape}']")
-            page.click(f"[data-a=fit][data-v={fit}]")
+            page.click("#order .open >> nth=0")
+            page.select_option("#camera [name=shape]", shape)
+            assert page.is_visible("#fit") == bool(fit), (shape, fit)
+            if fit:
+                page.select_option("#camera [name=fit]", fit)
+            if fit == "stretch":
+                page.locator("#fit").scroll_into_view_if_needed()
+                shot("shape-form")
+            page.click("#camera .pri")
+            page.wait_for_selector("#dlg", state="hidden")
             page.click("nav [data-v=live]")
+            page.wait_for_selector(".grid")
             page.wait_for_function(playing, timeout=30_000)
-            assert page.evaluate(look, ".grid .pic") == grid, (shape, fit, page.evaluate(look, ".grid .pic"))
-            shot(f"shape-{fit}")
+            got = page.evaluate(look, ".grid .pic")
+            assert got[0][0] == grid[0] and grid[1] in (None, got[0][1]) and got[1] == [1.78, "cover"], (shape, fit, got)
+            shot(f"shape-{fit or shape.replace(':', '-') or 'original'}")
             page.click(".grid .pic >> nth=0")
             page.wait_for_selector("#big")
             page.wait_for_function(playing, timeout=30_000)
-            assert page.evaluate(look, "#big") == alone, (shape, fit, page.evaluate(look, "#big"))
-            shot(f"shape-{fit}-alone")
+            got = page.evaluate(look, "#big")[0]
+            assert got[0] == alone[0] and alone[1] in (None, got[1]), (shape, fit, got)
             page.click(".head [data-a=go]")
             page.wait_for_selector(".grid")
         page.wait_for_function(playing, timeout=30_000)
