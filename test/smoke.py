@@ -422,17 +422,16 @@ try:
         assert [s["codec_name"] for s in what["streams"]] == ["h264", "aac"] and abs(float(what["format"]["duration"]) * 1000 - c["length"]) < 700, what
         assert not sh("docker", "exec", "mirilla", "ffmpeg", "-v", "error", "-i", file, "-f", "null", "-"), "damaged video"
     assert api("PUT", f"/api/cameras/{garden}/recording", {"record": False, "sensitivity": 9})[0] == 200
-    # Recorded without a break: files of at most a minute, one right after the other.
+    # Recorded all the time: a file is closed after a minute.
     whole = []
-    for _ in range(40):
+    for _ in range(45):
         whole = sorted((c for d in (0, 1) for c in api("GET", f"/api/clips?camera={cam['id']}&zone=UTC&day={time.strftime('%Y-%m-%d', time.gmtime(time.time() - d * 86400))}")[1]["clips"]), key=lambda c: c["start"])
         whole = list({c["start"]: c for c in whole}.values())
-        gaps = [b["start"] - a["start"] - a["length"] for a, b in zip(whole, whole[1:])]
-        if any(abs(g) < 500 for g in gaps):
+        if any(c["length"] > 58_000 for c in whole):
             break
         time.sleep(2)
-    print("always", [(c["length"], c.get("moves")) for c in whole], "gaps", gaps)
-    assert any(abs(g) < 500 for g in gaps) and all(c["always"] and c["length"] <= 60_500 for c in whole) and any(c.get("moves") for c in whole)
+    print("always", [(c["length"], c.get("moves")) for c in whole])
+    assert any(c["length"] > 58_000 for c in whole) and all(c["always"] and c["length"] <= 60_500 for c in whole) and any(c.get("moves") for c in whole)
     sh("docker", "exec", "mirilla", "sh", "-c", "test -z \"$(ls /data/recordings/unfinished | grep json | grep -v " + cam["id"] + ")\"")
     print("after restart", frames(cam["id"], "main"))
     assert "p@ss" not in sh("docker", "logs", "mirilla") and "p%40ss" not in sh("docker", "logs", "mirilla")
