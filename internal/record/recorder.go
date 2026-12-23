@@ -36,6 +36,9 @@ type Status struct {
 	Level float64 `json:"level"`
 	// Moving means that the video being saved has movement.
 	Moving bool `json:"moving"`
+	// Spots are the parts of the picture where something moved just now, also
+	// those where it doesn't count.
+	Spots store.Mask `json:"spots,omitempty"`
 }
 
 type Recorder struct {
@@ -126,6 +129,7 @@ func (r *Recorder) Sync() {
 		if w := r.workers[c.ID]; w != nil {
 			w.sensitivity.Store(int32(c.Sensitivity))
 			w.always.Store(c.Always)
+			w.mask.Store(&c.Mask)
 			if w.key == key {
 				continue
 			}
@@ -135,6 +139,7 @@ func (r *Recorder) Sync() {
 		w := &worker{r: r, camera: c, key: key, stop: stop}
 		w.sensitivity.Store(int32(c.Sensitivity))
 		w.always.Store(c.Always)
+		w.mask.Store(&c.Mask)
 		r.workers[c.ID] = w
 		r.running.Go(func() { w.run(ctx) })
 	}
@@ -166,6 +171,7 @@ type worker struct {
 	stop        context.CancelFunc
 	sensitivity atomic.Int32
 	always      atomic.Bool // record without movement too
+	mask        atomic.Pointer[store.Mask]
 
 	mu          sync.Mutex
 	arriving    bool // video is coming in
@@ -175,6 +181,8 @@ type worker struct {
 	level       float64
 	from, until time.Time // what to save because of the latest movement
 	moves       []move    // not yet written down with a clip
+	// The last movement in each part of the picture.
+	spots [store.MaskColumns * store.MaskRows]time.Time
 
 	// Only used by the goroutine that receives the video.
 	waiting []chunk // the last seconds, in case something moves
@@ -200,6 +208,8 @@ func (w *worker) status() Status {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	s := Status{State: "ready", Level: w.level, Moving: w.recording && time.Now().Before(w.until)}
+	recent := time.Now().Add(-1500 * time.Millisecond) // longer than people wait for the next look
+	s.Spots = store.NewMask(func(i int) bool { return w.spots[i].After(recent) })
 	switch {
 	case w.problem != "":
 		s.State = w.problem
@@ -311,6 +321,7 @@ func (w *worker) watch(ctx context.Context) error {
 		d := newDetector(frameWidth, height)
 		picture := make([]byte, frameWidth*height)
 		var last time.Time
+		var mask *store.Mask
 		for {
 			if _, err := io.ReadFull(in, picture); err != nil {
 				return err
@@ -320,10 +331,19 @@ func (w *worker) watch(ctx context.Context) error {
 				continue
 			}
 			last = now
+			if m := w.mask.Load(); m != mask {
+				mask = m
+				d.mask(*m)
+			}
 			level, moving := d.frame(picture, int(w.sensitivity.Load()))
 			w.set(func() {
 				w.watching = true
 				w.level = max(level, w.level*0.8) // falls slowly, so that people can see it
+				for i, on := range d.where {
+					if on {
+						w.spots[i] = now
+					}
+				}
 			})
 			if moving {
 				w.moved(now)

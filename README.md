@@ -34,7 +34,7 @@ Open `http://<your server>:8080` and create the first user straight away: until 
 
 ## Recording
 
-Open **Recordings**, then the settings button, and choose for each camera: off, on movement, or always. On movement, a clip starts a few seconds before something moves. With always, everything is saved and the timeline marks where something moved. The bar next to each camera shows the movement right now, so you can set the sensitivity while somebody walks past.
+Open **Recordings**, then the settings button, and choose for each camera: off, on movement, or always. On movement, a clip starts a few seconds before something moves. With always, everything is saved and the timeline marks where something moved. The bar next to each camera shows the movement right now, so you can set the sensitivity while somebody walks past. Under **Ignored areas** you paint over what moves but doesn’t matter, such as trees or a road.
 
 - The original video is saved as MP4 without converting it. Cameras must send H.264 or H.265.
 - Movement is searched for in the low-resolution stream. Without one, the full picture has to be decoded, which takes much more processor time.

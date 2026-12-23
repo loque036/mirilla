@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -378,5 +379,24 @@ func TestRealVideo(t *testing.T) {
 	}
 	if got := again.Clips("cam_a1", start.Add(-time.Second), start.Add(time.Second)); len(got) != 1 || got[0].Start != clips[0].Start || got[0].File != clips[0].File || got[0].Size != clips[0].Size || !got[0].Always || !reflect.DeepEqual(got[0].Moves, clips[0].Moves) || len(got[0].Moves) != 2 || got[0].Moves[1] != [2]int64{4000, got[0].Length} {
 		t.Errorf("found again: %+v, was %+v", got, clips)
+	}
+}
+
+func TestMask(t *testing.T) {
+	left := store.NewMask(func(i int) bool { return i%store.MaskColumns < store.MaskColumns/2 })
+	// Somebody walks up and down in one half of the picture.
+	seen := func(x int) (int, *detector) {
+		d := newDetector(frameWidth, testHeight)
+		d.mask(left)
+		count(d, 60, func(int) []byte { return scene(90) })
+		return count(d, 30, func(i int) []byte { return box(scene(90), x, i*2, 16, 14, 30) }), d
+	}
+	if n, d := seen(30); n > 0 {
+		t.Errorf("movement under the mask counted in %d frames", n)
+	} else if !slices.Contains(d.where[:], true) {
+		t.Error("movement under the mask is not shown")
+	}
+	if n, _ := seen(110); n < 15 {
+		t.Errorf("movement next to the mask was seen in only %d of 30 frames", n)
 	}
 }

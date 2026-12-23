@@ -59,6 +59,28 @@ func (s *Server) recordCamera(w http.ResponseWriter, r *http.Request) {
 	reply(w, 200, map[string]bool{"ok": true})
 }
 
+// maskCamera changes in which parts of the picture movement doesn't count.
+func (s *Server) maskCamera(w http.ResponseWriter, r *http.Request) {
+	var f struct{ Mask string }
+	if !read(w, r, &f) {
+		return
+	}
+	m, ok := store.ParseMask(f.Mask)
+	if !ok {
+		fail(w, 400, "bad_request")
+		return
+	}
+	if err := s.store.MaskCamera(r.PathValue("id"), m); errors.Is(err, store.ErrNotFound) {
+		fail(w, 404, "not_found")
+		return
+	} else if err != nil {
+		s.broken(w, "mask camera", err)
+		return
+	}
+	s.rec.Sync()
+	reply(w, 200, map[string]bool{"ok": true})
+}
+
 // clips lists the recordings of one day, newest first. The day begins at
 // midnight in the time zone asked for.
 func (s *Server) clips(w http.ResponseWriter, r *http.Request) {

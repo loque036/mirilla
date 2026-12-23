@@ -185,3 +185,9 @@ input[type=date]{height:48px;border:0;background-color:var(--fill);border-radius
 .right .big:fullscreen .leave{right:auto;left:18px}.big.rest:fullscreen{cursor:none}.big.rest:fullscreen .leave:not(:focus-visible){opacity:0;pointer-events:none}.big.rest:fullscreen video{cursor:none}
 progress{appearance:none;display:block;width:100%;height:12px;border:0;border-radius:6px;overflow:hidden;background:var(--sec);margin-top:10px}progress::-webkit-progress-bar{background:var(--sec)}progress::-webkit-progress-value{background:var(--blue);transition:width .6s}progress::-moz-progress-bar{background:var(--blue)}
 #saveClip .sw{margin-bottom:8px}#saveClip .seg button{background:var(--bg)}#saveClip .seg button[aria-pressed=true]{background:var(--blue)}
+
+/* where movement doesn't count */
+#dlg>div:has(#mask){width:min(860px,100%)}#mask{width:min(100%,calc(max(200px,100dvh - 400px)*var(--shape)));margin:14px auto;border-radius:16px}
+#mask video,#mask .still{object-fit:fill}#mask .ck{display:none}
+#paint{position:absolute;inset:0;width:100%;height:100%;z-index:3;touch-action:none;cursor:crosshair}#paint:focus-visible{outline-offset:-3px}
+.brushes{flex-wrap:wrap;gap:8px}.masked{margin-top:12px}#maskNote{margin:10px 0 0}

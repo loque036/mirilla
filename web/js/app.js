@@ -19,6 +19,7 @@ const ICONS = {
   leave: icon('<path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"/>'),
   full: icon('<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>'),
   photo: icon('<path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.500"/>'),
+  mask: icon('<rect x="3" y="4" width="18" height="16" rx="3"/><path d="M3.500 13l8.500-9M5 19.500L19 4.500M12 20l9-9.500"/>'),
   grip: icon('<path d="M5 9.500h14M5 14.500h14"/>'),
   recordings: icon('<rect x="3" y="5" width="18" height="14" rx="3"/><path d="M10.500 9.500v5l4-2.500z"/>'),
   download: icon('<path d="M12 4v11M7 10.500l5 5 5-5M5 20h14"/>'),
@@ -132,6 +133,10 @@ function dialog(html) {
 function closeDialog() {
   if (making.id) api('DELETE', 'exports/' + making.id).catch(() => {});
   making.id = '';
+  mask = null;
+  const own = players.filter((p) => $('#dlg').contains(p.video));
+  players = players.filter((p) => !own.includes(p));
+  own.forEach((p) => p.stop());
   $('#dlg').hidden = true;
   $('#dlg').innerHTML = '';
   $('#shell').inert = false;
@@ -862,7 +867,8 @@ async function drawRecordingSetup() {
   main.innerHTML = `<div class="head"><button class="btn ic" data-a="go" data-v="recordings" aria-label="${esc(t('recordings'))}">${ICONS.back}</button><h1>${esc(t('recording_settings'))}</h1></div>
     <div class="two"><div><div class="row gap"><p class="soft tip">${esc(t('sensitivity_note'))}</p>${cameras.length > 1 ? `<span class="everyone"><b>${esc(t('all_cameras'))}</b>${modes()}</span>` : ''}</div><div class="cams" id="recCams">${cameras
       .map((c) => `<div class="cam rcam" data-id="${c.id}"><div class="rhead"><span><b>${esc(c.name)}</b><small class="state soft"></small></span>${modes(c)}</div>
-        <div class="tune" ${c.record ? '' : 'hidden'}><label class="soft sm">${esc(t('sensitivity'))}<input type="range" min="1" max="10" value="${c.sensitivity}" data-rec="${c.id}"></label><div class="meter" aria-hidden="true"><span></span></div></div></div>`)
+        <div class="tune" ${c.record ? '' : 'hidden'}><label class="soft sm">${esc(t('sensitivity'))}<input type="range" min="1" max="10" value="${c.sensitivity}" data-rec="${c.id}"></label><div class="meter" aria-hidden="true"><span></span></div>
+          <button class="btn masked" data-a="mask" data-v="${c.id}">${ICONS.mask}<span>${esc(maskText(c))}</span></button></div></div>`)
       .join('') || `<p class="soft">${esc(t('empty_title'))}</p>`}</div></div>
     <div class="card">${pick('days', [3, 7, 14, 30, 60, 90], 'n_days')}${pick('before', [3, 5, 10, 15], 'n_seconds')}${pick('after', [5, 10, 20, 30, 60], 'n_seconds')}${pick('minutes', [1, 2, 5, 10, 15, 30, 60], 'n_minutes')}<p class="soft sm gap">${esc(t('minutes_note'))}</p><p class="soft sm" id="space"></p></div></div>`;
   $$('input[type=range]').forEach(slide);
@@ -878,6 +884,10 @@ const slide = (e) => e.style.setProperty('--v', `${((e.value - 1) / 9) * 100}%`)
 
 function showMeters(d) {
   $('#space').textContent = t('space', { used: sizeText(d.used), free: sizeText(d.free) });
+  if (mask) {
+    mask.spots = cellsOf(d.cameras[mask.id]?.spots);
+    drawMask();
+  }
   $$('.rcam').forEach((row) => {
     const s = d.cameras[row.dataset.id];
     row.dataset.state = s?.state || 'off';
@@ -885,6 +895,126 @@ function showMeters(d) {
     // Enough movement (1) is the line in the middle.
     $('.meter', row).style.setProperty('--l', s ? s.level / (s.level + 1) : 0);
   });
+}
+
+/* the parts of a picture where movement doesn't count */
+
+const COLS = 32;
+const ROWS = 18;
+const cellsOf = (hex) => Uint8Array.from({ length: COLS * ROWS }, (_, i) => (parseInt(hex?.[i >> 2] || '0', 16) >> (3 - (i & 3))) & 1);
+const hexOf = (cells) => {
+  let s = '';
+  for (let i = 0; i < cells.length; i += 4) s += (cells[i] * 8 + cells[i + 1] * 4 + cells[i + 2] * 2 + cells[i + 3]).toString(16);
+  return s;
+};
+const covered = (cells) => cells.reduce((a, b) => a + b, 0) / cells.length;
+const percent = (part) => (part && Math.max(1, Math.min(99, Math.round(part * 100)))) || 0;
+function maskText(c) {
+  const part = covered(cellsOf(c.mask));
+  return t('mask_button') + (part ? ` · ${part === 1 ? 100 : percent(part)} %` : '');
+}
+
+let mask = null; // what the open dialog is painting
+
+function maskDialog(id) {
+  const c = cameras.find((x) => x.id === id);
+  mask = { id, cells: cellsOf(c.mask), spots: cellsOf(''), on: 1, brush: 1, cursor: null };
+  dialog(`<h2 id="dt">${esc(t('mask_title', { name: c.name }))}</h2><p class="soft">${esc(t('mask_text'))}</p>
+    <div class="pic" id="mask" data-v="${id}">${picture(c)}<canvas id="paint" tabindex="0" role="img" aria-label="${esc(t('mask_keys'))}" width="960" height="${Math.round(960 / ownShape(c))}"></canvas></div>
+    <div class="row brushes">${segment('maskTool', 1, [[1, t('mask_add')], [0, t('mask_remove')]], t('mask_tool'))}${segment('brush', 1, [[0, t('brush_small')], [1, t('brush_large')]], t('brush'))}<button type="button" class="btn" data-a="clearMask">${esc(t('mask_clear'))}</button></div>
+    <p class="soft sm" id="maskNote" role="status"></p>
+    <div class="acts"><button class="btn" data-a="close">${esc(t('cancel'))}</button><button class="btn pri" data-a="saveMask">${esc(t('save'))}</button></div>`);
+  const box = $('#mask');
+  frame(box, c, ownShape(c));
+  play(box, c, 'sub'); // the same video that is searched for movement
+  const paint = $('#paint');
+  let last = null;
+  const at = (e) => {
+    const r = paint.getBoundingClientRect();
+    return [Math.floor(((e.clientX - r.left) / r.width) * COLS), Math.floor(((e.clientY - r.top) / r.height) * ROWS)];
+  };
+  paint.onpointerdown = (e) => {
+    if (e.button) return;
+    paint.setPointerCapture(e.pointerId);
+    mask.cursor = null;
+    last = at(e);
+    dab(...last);
+    drawMask();
+  };
+  paint.onpointermove = (e) => {
+    if (!last) return;
+    const [x, y] = at(e);
+    // A quick stroke skips cells: fill in the way from the last one.
+    const steps = Math.max(Math.abs(x - last[0]), Math.abs(y - last[1]));
+    for (let i = 1; i <= steps; i++) dab(Math.round(last[0] + ((x - last[0]) * i) / steps), Math.round(last[1] + ((y - last[1]) * i) / steps));
+    last = [x, y];
+    if (steps) drawMask();
+  };
+  paint.onpointerup = paint.onpointercancel = () => (last = null);
+  paint.onblur = () => {
+    if (mask) mask.cursor = null;
+    drawMask();
+  };
+  paint.onkeydown = (e) => {
+    const step = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1], ' ': [0, 0] }[e.key];
+    if (!step) return;
+    e.preventDefault();
+    const [x, y] = mask.cursor || [COLS / 2, ROWS / 2];
+    mask.cursor = [Math.min(COLS - 1, Math.max(0, x + step[0])), Math.min(ROWS - 1, Math.max(0, y + step[1]))];
+    if (e.key === ' ') dab(...mask.cursor);
+    drawMask();
+  };
+  drawMask();
+}
+
+function dab(x, y) {
+  for (let j = Math.max(0, y - mask.brush); j <= Math.min(ROWS - 1, y + mask.brush); j++) {
+    for (let i = Math.max(0, x - mask.brush); i <= Math.min(COLS - 1, x + mask.brush); i++) mask.cells[j * COLS + i] = mask.on;
+  }
+}
+
+function drawMask() {
+  const paint = $('#paint');
+  if (!mask || !paint) return;
+  const g = paint.getContext('2d');
+  const w = paint.width / COLS;
+  const h = paint.height / ROWS;
+  const each = (cells, f) => cells.forEach((on, i) => on && f((i % COLS) * w, Math.floor(i / COLS) * h));
+  g.clearRect(0, 0, paint.width, paint.height);
+  g.strokeStyle = '#ffffff24';
+  g.lineWidth = 1;
+  g.beginPath();
+  for (let i = 1; i < COLS; i++) g.moveTo(i * w, 0), g.lineTo(i * w, paint.height);
+  for (let i = 1; i < ROWS; i++) g.moveTo(0, i * h), g.lineTo(paint.width, i * h);
+  g.stroke();
+  // Movement first, so that it shows through what is covered only a little.
+  g.fillStyle = '#ffc400a0';
+  each(mask.spots, (x, y) => g.fillRect(x, y, w, h));
+  g.fillStyle = '#12121cb8';
+  each(mask.cells, (x, y) => g.fillRect(x, y, w, h));
+  g.strokeStyle = '#ffffff70';
+  g.lineWidth = 2;
+  g.beginPath();
+  each(mask.cells, (x, y) => (g.moveTo(x, y + h), g.lineTo(x + w, y)));
+  g.stroke();
+  if (mask.cursor) {
+    g.strokeStyle = '#fff';
+    g.lineWidth = 5;
+    g.strokeRect((mask.cursor[0] - mask.brush) * w, (mask.cursor[1] - mask.brush) * h, (2 * mask.brush + 1) * w, (2 * mask.brush + 1) * h);
+  }
+  const part = covered(mask.cells);
+  $('#maskNote').textContent = part === 1 ? t('mask_all') : t('mask_share', { n: percent(part) });
+}
+
+async function saveMask() {
+  const { id, cells } = mask;
+  const c = cameras.find((x) => x.id === id);
+  const value = covered(cells) ? hexOf(cells) : '';
+  await api('PUT', `cameras/${id}/mask`, { mask: value });
+  c.mask = value;
+  closeDialog();
+  const label = $(`[data-a=mask][data-v="${id}"] span`);
+  if (label) label.textContent = maskText(c);
 }
 
 async function saveRecordCamera(id, change) {
@@ -1208,6 +1338,17 @@ const actions = {
   },
   skip: (v) => skip(+v),
   save: saveDialog,
+  mask: maskDialog,
+  maskTool: (v, b) => {
+    mask.on = +v;
+    $$('button', b.parentElement).forEach((x) => x.setAttribute('aria-pressed', x === b));
+  },
+  brush: (v, b) => {
+    mask.brush = +v;
+    $$('button', b.parentElement).forEach((x) => x.setAttribute('aria-pressed', x === b));
+  },
+  clearMask: () => (mask.cells.fill(0), drawMask()),
+  saveMask,
   part: (v, b) => {
     rec.save.part = v;
     $$('button', b.parentElement).forEach((x) => x.setAttribute('aria-pressed', x === b));
@@ -1452,6 +1593,7 @@ document.addEventListener('keydown', (e) => {
   }
 });
 window.addEventListener('hashchange', () => {
+  if (!$('#dlg').hidden) closeDialog(); // the back button of a phone
   draw();
   main.scrollTop = 0;
 });

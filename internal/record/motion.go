@@ -1,6 +1,10 @@
 package record
 
-import "math"
+import (
+	"math"
+
+	"github.com/loque036/mirilla/internal/store"
+)
 
 // Frames are this wide when they are searched for movement. Small enough to be
 // quick, large enough for a person at the end of a garden.
@@ -22,10 +26,26 @@ type detector struct {
 	moved []bool
 	seen  int
 	hot   int
+
+	cell   []int                                    // which cell of a mask each pixel is in
+	masked [store.MaskColumns * store.MaskRows]bool // movement here doesn't count
+	where  [store.MaskColumns * store.MaskRows]bool // cells with movement, counted or not
 }
 
 func newDetector(w, h int) *detector {
-	return &detector{w: w, h: h, usual: make([]float32, w*h), noise: make([]float32, w*h), moved: make([]bool, w*h)}
+	d := &detector{w: w, h: h, usual: make([]float32, w*h), noise: make([]float32, w*h), moved: make([]bool, w*h), cell: make([]int, w*h)}
+	for i := range d.cell {
+		d.cell[i] = i/w*store.MaskRows/h*store.MaskColumns + i%w*store.MaskColumns/w
+	}
+	return d
+}
+
+// mask leaves out parts of the picture. How much has to move in the rest stays
+// the same: covering a tree must not make the camera jumpy everywhere else.
+func (d *detector) mask(m store.Mask) {
+	for i := range d.masked {
+		d.masked[i] = m.Covers(i)
+	}
 }
 
 // limits turns a sensitivity from 1 to 10 into the share of the picture that
@@ -57,6 +77,7 @@ func (d *detector) frame(f []byte, sensitivity int) (level float64, moving bool)
 	shift := median(len(f), func(i int) int { return int(f[i]) - int(d.usual[i]) })
 	shiftBefore := median(len(f), func(i int) int { return int(f[i]) - int(before[i]) })
 
+	clear(d.where[:])
 	changed := 0
 	for i, v := range f {
 		diff := abs(float32(v) - d.usual[i] - shift)
@@ -93,7 +114,8 @@ func (d *detector) frame(f []byte, sensitivity int) (level float64, moving bool)
 	return level, d.hot >= 2
 }
 
-// clusters counts moving pixels that have moving neighbours. Lonely ones are noise.
+// clusters counts moving pixels that have moving neighbours. Lonely ones are
+// noise, and those under the mask are only noted.
 func (d *detector) clusters() int {
 	n := 0
 	for y := 1; y < d.h-1; y++ {
@@ -110,7 +132,12 @@ func (d *detector) clusters() int {
 					}
 				}
 			}
-			if near >= 4 {
+			if near < 4 {
+				continue
+			}
+			c := d.cell[i]
+			d.where[c] = true
+			if !d.masked[c] {
 				n++
 			}
 		}

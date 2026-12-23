@@ -29,6 +29,21 @@ func TestRecordingSettings(t *testing.T) {
 		t.Errorf("changing the camera lost its recording settings: %+v", cam)
 	}
 
+	for _, bad := range []string{"xy", "ff", strings.Repeat("f", 146)} {
+		c.do("PUT", "/api/cameras/"+id+"/mask", m{"mask": bad}, 400)
+	}
+	mask := "80" + strings.Repeat("0", 142)
+	c.do("PUT", "/api/cameras/nope/mask", m{"mask": mask}, 404)
+	c.do("PUT", "/api/cameras/"+id+"/mask", m{"mask": mask}, 200)
+	c.do("PUT", "/api/cameras/"+id, form, 200)
+	if cam, _ := s.store.Camera(id); string(cam.Mask) != mask || !cam.Mask.Covers(0) || cam.Mask.Covers(1) {
+		t.Errorf("mask: %q", cam.Mask)
+	}
+	c.do("PUT", "/api/cameras/"+id+"/mask", m{"mask": strings.Repeat("0", 144)}, 200)
+	if cam, _ := s.store.Camera(id); cam.Mask != "" {
+		t.Errorf("a mask that covers nothing: %q", cam.Mask)
+	}
+
 	now := c.do("GET", "/api/recording", nil, 200)["settings"].(map[string]any)
 	if now["days"] != 14.0 || now["before"] != 5.0 || now["after"] != 10.0 || now["minutes"] != 5.0 {
 		t.Errorf("defaults: %v", now)

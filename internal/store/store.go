@@ -57,6 +57,47 @@ type Camera struct {
 	Record      bool `json:"record,omitempty"`
 	Always      bool `json:"always,omitempty"`
 	Sensitivity int  `json:"sensitivity"`
+	// Mask marks the parts of the picture where movement doesn't count.
+	Mask Mask `json:"mask,omitempty"`
+}
+
+// Mask divides a picture into MaskColumns by MaskRows cells and holds one bit
+// for each, row by row, as hexadecimal text. Empty means that everything counts.
+type Mask string
+
+const (
+	MaskColumns = 32
+	MaskRows    = 18
+)
+
+// ParseMask checks a mask. One that covers nothing becomes empty.
+func ParseMask(s string) (Mask, bool) {
+	b, err := hex.DecodeString(s)
+	if err != nil || (len(b) != 0 && len(b) != MaskColumns*MaskRows/8) {
+		return "", false
+	}
+	if strings.Trim(s, "0") == "" {
+		return "", true
+	}
+	return Mask(strings.ToLower(s)), true
+}
+
+// NewMask makes a mask of the cells for which covered is true.
+func NewMask(covered func(cell int) bool) Mask {
+	b := make([]byte, MaskColumns*MaskRows/8)
+	for i := range MaskColumns * MaskRows {
+		if covered(i) {
+			b[i/8] |= 0x80 >> (i % 8)
+		}
+	}
+	m, _ := ParseMask(hex.EncodeToString(b))
+	return m
+}
+
+// Covers tells whether a cell is covered.
+func (m Mask) Covers(cell int) bool {
+	b, err := hex.DecodeString(string(m))
+	return err == nil && cell/8 < len(b) && b[cell/8]&(0x80>>(cell%8)) != 0
 }
 
 // DefaultSensitivity notices a person without minding leaves and rain too much.
@@ -406,7 +447,7 @@ func (s *Store) SaveCamera(c Camera) (Camera, error) {
 	}
 	for i := range s.d.Cameras {
 		if old := s.d.Cameras[i]; old.ID == c.ID {
-			c.Record, c.Always, c.Sensitivity = old.Record, old.Always, old.Sensitivity
+			c.Record, c.Always, c.Sensitivity, c.Mask = old.Record, old.Always, old.Sensitivity, old.Mask
 			s.d.Cameras[i] = c
 			return c, s.save()
 		}
@@ -421,6 +462,19 @@ func (s *Store) RecordCamera(id string, record, always bool, sensitivity int) er
 	for i := range s.d.Cameras {
 		if c := &s.d.Cameras[i]; c.ID == id {
 			c.Record, c.Always, c.Sensitivity = record, record && always, sensitivity
+			return s.save()
+		}
+	}
+	return ErrNotFound
+}
+
+// MaskCamera changes where movement doesn't count.
+func (s *Store) MaskCamera(id string, m Mask) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.d.Cameras {
+		if s.d.Cameras[i].ID == id {
+			s.d.Cameras[i].Mask = m
 			return s.save()
 		}
 	}

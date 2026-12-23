@@ -80,6 +80,7 @@ func (s *Server) Handler() http.Handler {
 	m.HandleFunc("GET /api/recording", s.admin(s.recording))
 	m.HandleFunc("PUT /api/recording", s.admin(s.setRecording))
 	m.HandleFunc("PUT /api/cameras/{id}/recording", s.admin(s.recordCamera))
+	m.HandleFunc("PUT /api/cameras/{id}/mask", s.admin(s.maskCamera))
 	m.HandleFunc("GET /api/clips", s.user(s.clips))
 	m.HandleFunc("GET /api/clips/{id}/{start}/{what}", s.user(s.clip))
 	m.HandleFunc("POST /api/exports", s.user(s.startExport))
@@ -419,6 +420,8 @@ type cameraView struct {
 	Record      bool `json:"record"`
 	Always      bool `json:"always"`
 	Sensitivity int  `json:"sensitivity,omitempty"`
+	// Mask is where movement doesn't count.
+	Mask store.Mask `json:"mask,omitempty"`
 }
 
 func (s *Server) view(c store.Camera, admin bool) cameraView {
@@ -427,7 +430,7 @@ func (s *Server) view(c store.Camera, admin bool) cameraView {
 	s.mu.Unlock()
 	v := cameraView{ID: c.ID, Name: c.Name, PlaceID: c.PlaceID, TZ: c.TZ, Online: on || !known, HasSub: c.Sub != "", Info: c.Info, Shape: c.Shape, Fit: c.Fit, Record: c.Record, Always: c.Always, Moving: s.rec.Status()[c.ID].Moving}
 	if admin {
-		v.Sensitivity = c.Sensitivity
+		v.Sensitivity, v.Mask = c.Sensitivity, c.Mask
 		v.Main, v.Sub, v.User, v.HasPassword = c.Main, c.Sub, c.User, c.Pass != ""
 	}
 	return v
