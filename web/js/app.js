@@ -376,7 +376,7 @@ async function loadClips() {
   }
   if (!$('#clips') || rec.day !== day || rec.camera !== camera || rec.all !== all) return; // somebody was faster
   const first = !rec.clips;
-  const same = !first && rec.from === d.from && rec.list.map(clipKey).join() === d.clips.map(clipKey).join();
+  const same = !first && rec.list && rec.from === d.from && rec.list.map(clipKey).join() === d.clips.map(clipKey).join();
   Object.assign(rec, { from: d.from, to: d.to });
   if (!same) {
     rec.list = d.clips;
@@ -407,9 +407,9 @@ function joinEvents() {
   rec.events = rec.events
     .reverse()
     .filter((e) => {
-      const before = latest[e.camera];
-      if (e.clip.always && before?.clip.always && before.clip !== e.clip && e.at - before.end < 10_000) {
-        before.end = Math.max(before.end, e.end);
+      const last = latest[e.camera];
+      if (e.clip.always && last?.clip.always && last.clip !== e.clip && e.at - last.end < 10_000) {
+        last.end = Math.max(last.end, e.end);
         return false;
       }
       latest[e.camera] = e;
@@ -418,6 +418,8 @@ function joinEvents() {
     .reverse();
 }
 
+// Where to start watching: a little earlier, if that was recorded.
+const before = (e) => (e.clip.always ? Math.max(e.at - 3000, e.clip.start, rec.from) : e.at);
 const ownEvents = () => rec.events.filter((e) => e.camera === rec.camera);
 const clipAt = (at) => rec.clips?.findLast((c) => c.start <= at && at < c.start + c.length);
 const limit = () => Math.min(rec.to - 1, now());
@@ -569,7 +571,7 @@ function follow() {
 }
 
 function skip(way) {
-  const list = ownEvents().map((e) => Math.max(e.at - (e.clip.always ? 3000 : 0), rec.from)).reverse();
+  const list = ownEvents().map(before).reverse();
   // A camera that always records may have had a quiet day: then go from file to file.
   const starts = list.length ? list : rec.clips.map((c) => c.start);
   const to = way > 0 ? starts.find((x) => x > rec.t + 500) : starts.findLast((x) => x < rec.t - 3000);
@@ -595,7 +597,7 @@ function bindBars() {
   const target = (pointed) => {
     const at = Math.min(pointed, limit());
     const e = near(at);
-    return e && (at < e.at || at >= e.end) ? (e.clip.always ? Math.max(e.at - 3000, rec.from) : e.at) : at;
+    return e && (at < e.at || at >= e.end) ? before(e) : at;
   };
   let looking;
   const look = (e) => {
@@ -1022,7 +1024,11 @@ const actions = {
     draw();
   },
   more: () => ((rec.shown += 120), drawEvents(), showTime()),
-  all: (v) => ((rec.all = v === 'true'), (rec.shown = 60), draw()),
+  all: (v, b) => {
+    Object.assign(rec, { all: v === 'true', shown: 60, list: null });
+    $$('button', b.parentElement).forEach((x) => x.setAttribute('aria-pressed', x === b));
+    return loadClips();
+  },
   past: (v) => {
     Object.assign(rec, { camera: v, day: '', t: null, shown: 60 });
     location.hash = 'recordings';
@@ -1048,7 +1054,7 @@ const actions = {
   },
   event: (v) => {
     const e = rec.events.find((x) => `${x.camera}/${x.at}` === v);
-    const at = e.clip.always ? Math.max(e.at - 3000, rec.from) : e.at;
+    const at = before(e);
     main.scrollTop = 0;
     if (e.camera === rec.camera) return seek(at, true);
     Object.assign(rec, { camera: e.camera, t: at, start: true });
