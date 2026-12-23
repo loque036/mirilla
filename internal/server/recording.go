@@ -143,3 +143,69 @@ func (s *Server) clip(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "private, max-age=3600")
 	http.ServeContent(w, r, "", time.UnixMilli(start), f)
 }
+
+/* downloads that have to be made first: a part of a recording, or with the clock */
+
+func (s *Server) startExport(w http.ResponseWriter, r *http.Request) {
+	u, _ := r.Context().Value(userKey{}).(store.User)
+	var f struct {
+		Camera, Clock string
+		From, To      int64
+	}
+	if !read(w, r, &f) {
+		return
+	}
+	c, ok := s.store.Camera(f.Camera)
+	if !ok || !u.MaySeeRecordings() || !u.MaySee(c) {
+		fail(w, 404, "clip_not_found")
+		return
+	}
+	zone, err := time.LoadLocation(c.TZ)
+	if err != nil || f.From >= f.To || !slices.Contains([]string{"left", "right", "off"}, f.Clock) {
+		fail(w, 400, "bad_request")
+		return
+	}
+	id, err := s.rec.Library.StartExport(record.Request{Owner: u.ID, Camera: c.ID, Name: c.Name, Zone: zone, From: f.From, To: f.To, Clock: f.Clock})
+	switch {
+	case errors.Is(err, record.ErrBusy):
+		fail(w, 429, "export_busy")
+	case err != nil:
+		fail(w, 404, "clip_not_found")
+	default:
+		reply(w, 200, map[string]string{"id": id})
+	}
+}
+
+func (s *Server) export(w http.ResponseWriter, r *http.Request) {
+	u, _ := r.Context().Value(userKey{}).(store.User)
+	done, _, file, err := s.rec.Library.Export(u.ID, r.PathValue("id"))
+	if err != nil {
+		fail(w, 404, "export_failed")
+		return
+	}
+	reply(w, 200, map[string]any{"done": done, "ready": file != ""})
+}
+
+func (s *Server) exportFile(w http.ResponseWriter, r *http.Request) {
+	u, _ := r.Context().Value(userKey{}).(store.User)
+	_, name, file, err := s.rec.Library.Export(u.ID, r.PathValue("id"))
+	if err != nil || file == "" {
+		fail(w, 404, "export_failed")
+		return
+	}
+	f, err := os.Open(file)
+	if err != nil {
+		fail(w, 404, "export_failed")
+		return
+	}
+	defer f.Close()
+	w.Header().Set("Content-Type", "video/mp4")
+	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": name}))
+	http.ServeContent(w, r, "", time.Time{}, f)
+}
+
+func (s *Server) dropExport(w http.ResponseWriter, r *http.Request) {
+	u, _ := r.Context().Value(userKey{}).(store.User)
+	s.rec.Library.DropExport(u.ID, r.PathValue("id"))
+	reply(w, 200, map[string]bool{"ok": true})
+}

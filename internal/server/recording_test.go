@@ -112,6 +112,14 @@ func TestClipsOfOtherPlacesStayHidden(t *testing.T) {
 	c.do("GET", url(hall, "video"), nil, 404)
 	c.do("GET", url(hall, "picture"), nil, 404)
 	c.do("GET", url(door, "else"), nil, 404)
+	cut := func(id, clock string, to int64) map[string]any {
+		return map[string]any{"camera": id, "clock": clock, "from": at, "to": to}
+	}
+	c.do("POST", "/api/exports", cut(hall, "left", at+5000), 404)
+	c.do("POST", "/api/exports", cut(door, "middle", at+5000), 400)
+	c.do("POST", "/api/exports", cut(door, "left", at), 400)
+	c.do("GET", "/api/exports/nope", nil, 404)
+	c.do("GET", "/api/exports/nope/file", nil, 404)
 	c.do("GET", url(door, "picture?at=x"), nil, 400)
 	c.do("GET", url(hall, "picture?at=1"), nil, 404)
 

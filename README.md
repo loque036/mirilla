@@ -14,7 +14,7 @@ A small, simple viewer and recorder for home cameras. *Mirilla* is Spanish for t
 
 1. **Live view:** camera grid, single camera, sound, clock, login, places with their own time, users *(done)*
 2. **Recording:** on movement or all the time, MP4 files with sound, automatic clean-up *(new)*
-3. **Playback:** a timeline per day with previews *(new)*, then downloads with the clock drawn in
+3. **Playback:** a timeline per day with previews, downloads of a movement or a whole file, with the clock drawn in if you like *(new)*
 4. **Doorbells:** ring notifications and talking to the visitor, starting with TP-Link Tapo
 5. **Android app**
 

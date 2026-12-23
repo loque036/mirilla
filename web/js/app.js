@@ -16,6 +16,7 @@ const ICONS = {
   next: icon('<path d="M9 5l7 7-7 7"/>'),
   sound: icon('<path d="M4 9v6h4l5 4V5L8 9zM16.500 9a4 4 0 010 6M19 6.500a8 8 0 010 11"/>'),
   mute: icon('<path d="M4 9v6h4l5 4V5L8 9zM17 9l5 6M22 9l-5 6"/>'),
+  leave: icon('<path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"/>'),
   full: icon('<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>'),
   photo: icon('<path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.500"/>'),
   grip: icon('<path d="M5 9.500h14M5 14.500h14"/>'),
@@ -126,6 +127,8 @@ function dialog(html) {
   $('input,button', d)?.focus();
 }
 function closeDialog() {
+  if (making.id) api('DELETE', 'exports/' + making.id).catch(() => {});
+  making.id = '';
   $('#dlg').hidden = true;
   $('#dlg').innerHTML = '';
   $('#shell').inert = false;
@@ -159,6 +162,21 @@ const picture = (c, name) => `
   <span class="wait"></span><span class="msg" hidden></span>
   <span class="ck" data-tz="${esc(c.tz)}"></span>
   ${name ? `<span class="nm"><span>${esc(c.name)}</span><span class="tag" ${c.moving ? '' : 'hidden'}>${esc(t('movement'))}</span></span>` : ''}`;
+
+// Seen only in full screen, for people without a keyboard.
+const leave = () => `<button class="btn ic leave" data-a="full" aria-label="${esc(t('leave_full'))}">${ICONS.leave}</button>`;
+
+let resting; // timer that hides the button and the pointer in full screen
+let woke = false; // this touch only brought them back
+function wake(e) {
+  const box = document.fullscreenElement;
+  if (!box?.classList.contains('big')) return;
+  if (e.type === 'pointerdown') woke = e.pointerType !== 'mouse' && box.classList.contains('rest');
+  box.classList.remove('rest');
+  clearTimeout(resting);
+  resting = setTimeout(() => box.classList.add('rest'), 3000);
+}
+for (const type of ['pointerdown', 'pointermove', 'keydown', 'fullscreenchange']) document.addEventListener(type, wake);
 
 function showState(box, c) {
   const state = box.dataset.state;
@@ -294,7 +312,7 @@ function drawCamera(c) {
   const q = c.hasSub ? quality : 'main';
   main.innerHTML = `<div class="head"><button class="btn ic" data-a="go" data-v="live" aria-label="${esc(t('back'))}">${ICONS.back}</button><h1>${esc(c.name)}</h1>
     <div class="end">${me.recordings ? `<button class="btn ic" data-a="past" data-v="${c.id}" aria-label="${esc(t('recordings'))}">${ICONS.recordings}</button>` : ''}${c.hasSub ? segment('quality', q, [['main', t('full_quality')], ['sub', t('data_saver')]], t('quality')) : ''}</div></div>
-    <div class="pic big fit-${c.fit}" id="big">${picture(c)}</div>
+    <div class="pic big fit-${c.fit}" id="big">${picture(c)}${leave()}</div>
     <div class="tool">
       <button class="btn" data-a="sound" ${i.audio ? '' : 'disabled'} aria-pressed="${sound}" aria-label="${esc(t('sound'))}">${sound && i.audio ? ICONS.sound : ICONS.mute}<span class="txt">${esc(t(!i.audio ? 'no_sound' : sound ? 'sound_on' : 'sound_off'))}</span></button>
       <button class="btn" data-a="photo" aria-label="${esc(t('save_picture'))}">${ICONS.photo}<span class="txt">${esc(t('save_picture'))}</span></button>
@@ -346,10 +364,10 @@ function drawRecordings() {
 function drawPlayer() {
   const cam = recCamera();
   const quiet = !cam.info.audio;
-  $('#watch').innerHTML = `<div class="pic big fit-${cam.fit}" id="big"><video data-a="play" ${alike(ownShape(cam), shapeOf(cam)) ? 'class="near"' : ''} playsinline preload="auto" disablepictureinpicture></video><span class="ck" data-tz="${esc(cam.tz)}" data-at="rec"></span><span class="msg" id="gap" hidden></span></div>
+  $('#watch').innerHTML = `<div class="pic big fit-${cam.fit}" id="big"><video data-a="play" ${alike(ownShape(cam), shapeOf(cam)) ? 'class="near"' : ''} playsinline preload="auto" disablepictureinpicture></video><span class="ck" data-tz="${esc(cam.tz)}" data-at="rec"></span><span class="msg" id="gap" hidden></span>${leave()}</div>
     <div class="tool play-tool"><button class="btn ic" data-a="skip" data-v="-1" aria-label="${esc(t('earlier'))}">${ICONS.prevClip}</button><button class="btn pri play" id="play" data-a="play"></button><button class="btn ic" data-a="skip" data-v="1" aria-label="${esc(t('later'))}">${ICONS.nextClip}</button>
       <button class="btn ic" id="speed" data-a="speed"></button><button class="btn ic" data-a="recSound" ${quiet ? 'disabled' : ''} aria-label="${esc(t(quiet ? 'no_sound' : 'sound'))}" aria-pressed="${sound}">${sound && !quiet ? ICONS.sound : ICONS.mute}</button>
-      <a class="btn push" id="save" download aria-label="${esc(t('download'))}">${ICONS.download}<span class="txt">${esc(t('download'))}</span></a><button class="btn ic" data-a="full" aria-label="${esc(t('full_screen'))}">${ICONS.full}</button></div>
+      <button class="btn push" id="save" data-a="save" disabled aria-label="${esc(t('download'))}">${ICONS.download}<span class="txt">${esc(t('download'))}</span></button><button class="btn ic" data-a="full" aria-label="${esc(t('full_screen'))}">${ICONS.full}</button></div>
     <div class="bar whole" id="whole" role="slider" tabindex="0" aria-label="${esc(t('time_of_day'))}" aria-valuemin="0"><div id="marks"></div><span class="fut"></span><span class="head-line"></span><div class="bub" hidden><span class="pic"><img alt=""></span><b></b></div></div>
     <div class="hrs" id="hours"></div>
     <div class="bar strip" id="strip"><div id="near"></div><span class="head-line"></span></div>
@@ -498,7 +516,7 @@ function showTime() {
     e.style.left = `${((m - a) / STRIP) * 100}%`;
     $('#near').append(e);
   }
-  const event = rec.events.find((e) => e.camera === rec.camera && at >= e.at - 3500 && at < e.end);
+  const event = eventAt(at);
   $$('.clip').forEach((e) => (event && e.dataset.v === `${event.camera}/${event.at}` ? e.setAttribute('aria-current', 'true') : e.removeAttribute('aria-current')));
   tick();
 }
@@ -549,8 +567,7 @@ function seek(at, go) {
     loaded = '';
     video.load();
     showGap(rec.clips.length ? 'nothing_here' : cameras.every((x) => !x.record) ? 'nothing_records' : 'no_recordings');
-    $('#save').removeAttribute('href');
-    $('#save').setAttribute('aria-disabled', 'true');
+    $('#save').disabled = true;
     return showTime();
   }
   showGap();
@@ -562,8 +579,7 @@ function seek(at, go) {
     start();
   } else {
     const url = `/api/clips/${clipKey(c)}`;
-    $('#save').href = `${url}/download`;
-    $('#save').removeAttribute('aria-disabled');
+    $('#save').disabled = false;
     // Dragging across many clips must not load them all.
     opening = setTimeout(() => {
       loaded = clipKey(c);
@@ -589,6 +605,84 @@ function skip(way) {
   const to = way > 0 ? starts.find((x) => x > rec.t + 500) : starts.findLast((x) => x < rec.t - 3000);
   if (to == null) return toast(t(way > 0 ? 'last_clip' : 'first_clip'));
   seek(to);
+}
+
+/* downloads */
+
+const making = { id: '' }; // the video the server is preparing
+const eventAt = (at) => rec.events.find((e) => e.camera === rec.camera && at >= e.at - 3500 && at < e.end);
+
+function saveDialog() {
+  const c = rec.open;
+  if (!c) return;
+  $('#big video').pause();
+  const e = c.always && eventAt(rec.t);
+  rec.save = { whole: [c.start, c.start + c.length], move: e ? [before(e), e.end + 3000] : null, part: e ? 'move' : 'whole' };
+  dialog(`<form id="saveClip"><h2 id="dt">${esc(t('download'))}</h2><p><b>${esc(recCamera().name)}</b><br><span id="saveTime"></span></p>
+    ${e ? `<div class="under">${segment('part', 'move', [['move', t('this_movement')], ['whole', t('whole_file')]], t('download'))}</div>` : ''}
+    <label class="sw under"><span>${esc(t('with_clock'))}<small>${esc(t('with_clock_note'))}</small></span><input type="checkbox" name="clock" ${prefs.clock === 'off' ? '' : 'checked'}></label>
+    <div class="err"></div><div id="making" hidden><p class="soft" role="status"></p><progress max="1" value="0"></progress></div>
+    <div class="acts"><button type="button" class="btn" data-a="close">${esc(t('cancel'))}</button><button class="btn pri">${esc(t('download'))}</button></div></form>`);
+  saveTime();
+}
+
+function saveTime() {
+  const [a, b] = rec.save[rec.save.part];
+  $('#saveTime').textContent = `${timeText(a)} – ${timeText(b)} (${lengthText(b - a)})`;
+}
+
+function fetchFile(url) {
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = '';
+  a.click();
+}
+
+async function saveClip(form) {
+  const clocked = form.clock.checked;
+  if (!clocked && rec.save.part === 'whole') { // the file as it is
+    fetchFile(`/api/clips/${clipKey(rec.open)}/download`);
+    return closeDialog();
+  }
+  const [from, to] = rec.save[rec.save.part].map(Math.round);
+  const say = (text, value) => {
+    $('#making').hidden = false;
+    $('#making p').textContent = text;
+    $('progress', form).value = value;
+  };
+  $$('.pri,.seg button,input', form).forEach((x) => (x.disabled = true));
+  try {
+    const { id } = await api('POST', 'exports', { camera: rec.camera, from, to, clock: clocked ? (prefs.clock === 'right' ? 'right' : 'left') : 'off' });
+    if (!form.isConnected) return api('DELETE', 'exports/' + id);
+    making.id = id;
+    let misses = 0;
+    while (form.isConnected && making.id === id) {
+      let d;
+      try {
+        d = await api('GET', 'exports/' + id);
+        misses = 0;
+      } catch (e) {
+        if (e.message !== 'offline' || ++misses > 20) throw e;
+      }
+      if (!form.isConnected) return;
+      if (d?.ready) {
+        making.id = ''; // from here on, closing the dialog must not remove the file
+        const url = `/api/exports/${id}/file`;
+        say(t('making_ready'), 1);
+        $('.acts', form).innerHTML = `<a class="btn" href="${url}" download>${esc(t('download_again'))}</a><button type="button" class="btn pri" data-a="close">${esc(t('close'))}</button>`;
+        $('.acts .pri', form).focus();
+        return fetchFile(url);
+      }
+      if (d) say(t('making', { n: Math.floor(d.done * 100) }), d.done);
+      await new Promise((done) => setTimeout(done, 700));
+    }
+  } catch (e) {
+    making.id = '';
+    if (!form.isConnected) return;
+    $('.err', form).textContent = errorText(e);
+    $('#making').hidden = true;
+    $$('.pri,.seg button,input', form).forEach((x) => (x.disabled = false));
+  }
 }
 
 function bindBars() {
@@ -1023,7 +1117,9 @@ const actions = {
     b.innerHTML = `${sound ? ICONS.sound : ICONS.mute}<span class="txt">${esc(t(sound ? 'sound_on' : 'sound_off'))}</span>`;
   },
   full: () => {
+    if (document.fullscreenElement) return document.exitFullscreen();
     const box = $('#big');
+    box.classList.remove('rest');
     const video = $('video', box);
     if (box.requestFullscreen) box.requestFullscreen().catch(() => {});
     else video.webkitEnterFullscreen?.(); // iPhone
@@ -1045,8 +1141,9 @@ const actions = {
     Object.assign(rec, { camera: v, day: '', t: null, shown: 60 });
     location.hash = 'recordings';
   },
-  play: () => {
+  play: (_, b) => {
     if (rec.drag || !rec.clips) return;
+    if (b?.tagName === 'VIDEO' && document.fullscreenElement && woke) return (woke = false);
     const video = $('#big video');
     if (!rec.open) return skip(1);
     if (!video.paused) return video.pause();
@@ -1054,6 +1151,12 @@ const actions = {
     video.play().catch(() => {});
   },
   skip: (v) => skip(+v),
+  save: saveDialog,
+  part: (v, b) => {
+    rec.save.part = v;
+    $$('button', b.parentElement).forEach((x) => x.setAttribute('aria-pressed', x === b));
+    saveTime();
+  },
   speed: () => {
     rec.speed = { 1: 4, 4: 16, 16: 1 }[rec.speed];
     showSpeed();
@@ -1198,6 +1301,8 @@ document.addEventListener('submit', (e) => {
       await api('POST', form.dataset.setup === 'true' ? 'setup' : 'login', f);
       await start();
     });
+  } else if (form.id === 'saveClip') {
+    saveClip(form);
   } else if (form.id === 'camera') {
     const id = form.dataset.id;
     busy(form, button, async (f) => {

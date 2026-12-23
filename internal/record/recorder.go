@@ -70,7 +70,9 @@ func (r *Recorder) Run(ctx context.Context) {
 			r.finish(file)
 		}
 	})
+	defer r.Library.tidyExports(true)
 	for tick := time.NewTicker(time.Minute); ; {
+		r.Library.tidyExports(false)
 		r.Library.tidy(time.Now().AddDate(0, 0, -r.settings().Days))
 		select {
 		case <-tick.C:

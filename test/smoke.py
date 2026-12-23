@@ -157,6 +157,17 @@ def browser():
         page.click("[data-a=sound]")
         time.sleep(3)
         late = page.evaluate("() => { const v = document.querySelector('video'); return v.buffered.end(v.buffered.length - 1) - v.currentTime }")
+        # Full screen can be left without a keyboard.
+        assert page.is_hidden("#big .leave")
+        page.click(".tool [data-a=full]")
+        page.wait_for_function("() => document.fullscreenElement?.id === 'big'")
+        page.wait_for_selector("#big .leave")
+        shot("full-screen")
+        page.wait_for_selector("#big.rest", timeout=8_000)
+        page.mouse.move(500, 300)
+        page.wait_for_selector("#big:not(.rest)")
+        page.click("#big .leave")
+        page.wait_for_function("() => !document.fullscreenElement")
         assert late < 3 and not page.evaluate("() => document.querySelector('video').muted"), late
         print("seconds behind live:", round(late, 2))
         shot("camera")
@@ -224,7 +235,22 @@ def browser():
         page.wait_for_function("() => { const v = document.querySelector('#big video'); return document.querySelector('#gap').hidden && v.videoWidth === 1280 }")
         page.click("[data-a=speed]")
         assert page.evaluate("() => document.querySelector('#big video').playbackRate") == 4
-        page.keyboard.press("Escape")
+        # Downloads: with the clock drawn in, and the file as it is.
+        page.click("#save")
+        shot("download")
+        with page.expect_download(timeout=60_000) as d:
+            page.click("#saveClip .pri")
+        name, size = page.inner_text("#saveTime"), os.path.getsize(d.value.path())
+        assert d.value.suggested_filename.startswith("garden-2") and size > 50_000, (d.value.suggested_filename, size)
+        d.value.save_as("shots/clock.mp4")
+        page.wait_for_selector("#saveClip a[href$='/file']")
+        shot("download-ready")
+        page.click("#saveClip [data-a=close]")
+        page.click("#save")
+        page.uncheck("#saveClip [name=clock]")
+        with page.expect_download() as d:
+            page.click("#saveClip .pri")
+        assert os.path.getsize(d.value.path()) > 50_000 and page.is_hidden("#dlg")
         page.locator("#whole").press(" ")
         page.wait_for_function("() => !document.querySelector('#big video').paused")
         page.click("[data-a=all][data-v=true]")
@@ -309,6 +335,16 @@ def browser():
         page.wait_for_selector(".clip")
         time.sleep(1)
         shot("timeline-always")
+        page.click("#save")
+        page.click("[data-a=part][data-v=whole]")
+        whole = page.inner_text("#saveTime")
+        page.click("[data-a=part][data-v=move]")
+        assert page.inner_text("#saveTime") != whole
+        shot("download-always")
+        with page.expect_download(timeout=60_000) as d:
+            page.click("#saveClip .pri")
+        d.value.save_as("shots/clock-always.mp4")
+        page.click("#saveClip [data-a=close]")
         page.click("[data-a=all][data-v=false]")
         page.wait_for_selector(".clip")
 
@@ -435,6 +471,12 @@ try:
     print("always", [(c["length"], c.get("moves")) for c in whole])
     assert any(c["length"] > 58_000 for c in whole) and all(c["always"] and c["length"] <= 60_500 for c in whole) and any(c.get("moves") for c in whole)
     sh("docker", "exec", "mirilla", "sh", "-c", "test -z \"$(ls /data/recordings/unfinished | grep json | grep -v " + cam["id"] + ")\"")
+    # What the downloads with a clock look like.
+    for f in ("clock", "clock-always"):
+        sh("docker", "cp", f"shots/{f}.mp4", f"mirilla:/tmp/{f}.mp4")
+        sh("docker", "exec", "-u", "0", "mirilla", "ffmpeg", "-v", "error", "-ss", "1.5", "-i", f"/tmp/{f}.mp4", "-frames:v", "1", "-y", f"/tmp/{f}.png")
+        sh("docker", "cp", f"mirilla:/tmp/{f}.png", f"shots/{f}.png")
+        os.remove(f"shots/{f}.mp4")
     print("after restart", frames(cam["id"], "main"))
     assert "p@ss" not in sh("docker", "logs", "mirilla") and "p%40ss" not in sh("docker", "logs", "mirilla")
     print("all good")

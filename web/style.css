@@ -163,7 +163,6 @@ input[type=date]{height:48px;border:0;background-color:var(--fill);border-radius
 /* timeline: the whole day above, ten minutes around the current moment below */
 .recs .big{width:min(100%,calc(max(220px,100vh - 460px)*var(--shape)))}.recs .big video{cursor:pointer}.recs .big:fullscreen{width:100vw}
 .play-tool{justify-content:flex-start}.tool .play{width:88px;height:56px;padding:0;border-radius:28px;transition:border-radius .4s var(--sp),width .4s var(--sp)}.tool .play[data-on=true]{border-radius:16px;width:72px}
-a[aria-disabled=true]{opacity:.45;pointer-events:none}
 .bar{position:relative;touch-action:pan-y;user-select:none;cursor:pointer;background:var(--card)}
 .whole{height:56px;border-radius:18px;margin-top:4px}.strip{height:84px;border-radius:28px;overflow:hidden;cursor:grab}.strip:active{cursor:grabbing}
 .bar i{position:absolute;border-radius:4px;min-width:3px;pointer-events:none}.whole i{top:12px;bottom:12px}.strip i{top:12px;bottom:32px;min-width:6px;border-radius:14px}
@@ -180,3 +179,8 @@ a[aria-disabled=true]{opacity:.45;pointer-events:none}
 .rhead{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 16px;padding:8px 0}.rhead small{display:block;font-size:14px}
 .everyone{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px}
 @container (max-width:620px){.recs .big{width:100%}.play-tool .btn{padding:0}.play-tool .ic,.play-tool .push{width:38px;flex:none}.tool .play{width:64px}.tool .play[data-on=true]{width:60px}.rhead .seg,.everyone,.everyone .seg{width:100%}.rhead .seg button,.everyone .seg button{flex:1 1 auto;padding:0 8px}}
+
+.leave{display:none}.big:fullscreen .leave{display:grid;place-items:center;position:absolute;top:18px;right:18px;z-index:5;width:60px;height:60px;border-radius:30px;background:#000b;color:#fff;transition:opacity .3s}
+.right .big:fullscreen .leave{right:auto;left:18px}.big.rest:fullscreen{cursor:none}.big.rest:fullscreen .leave:not(:focus-visible){opacity:0;pointer-events:none}.big.rest:fullscreen video{cursor:none}
+progress{appearance:none;display:block;width:100%;height:12px;border:0;border-radius:6px;overflow:hidden;background:var(--sec);margin-top:10px}progress::-webkit-progress-bar{background:var(--sec)}progress::-webkit-progress-value{background:var(--blue);transition:width .6s}progress::-moz-progress-bar{background:var(--blue)}
+#saveClip .sw{margin-bottom:8px}#saveClip .seg button{background:var(--bg)}#saveClip .seg button[aria-pressed=true]{background:var(--blue)}

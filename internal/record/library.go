@@ -46,16 +46,18 @@ type Clip struct {
 // Every video also carries its camera, start and movement inside, so a lost list
 // can be put together again.
 type Library struct {
-	dir   string
-	slots chan struct{} // how many clips are finished at the same time
-	views chan struct{} // how many previews are made at the same time
+	dir    string
+	slots  chan struct{} // how many clips are finished at the same time
+	views  chan struct{} // how many previews are made at the same time
+	making chan struct{} // how many downloads are made at the same time
 
-	mu     sync.Mutex
-	clips  map[string][]Clip // per camera, oldest first
-	used   int64
-	lines  int // in the list, removed clips included
-	loaded bool
-	full   bool
+	mu      sync.Mutex
+	clips   map[string][]Clip // per camera, oldest first
+	used    int64
+	lines   int // in the list, removed clips included
+	loaded  bool
+	full    bool
+	exports map[string]*Export
 }
 
 const listName = "clips.jsonl"
@@ -72,7 +74,11 @@ func OpenLibrary(dir string) (*Library, error) {
 	if err := os.MkdirAll(filepath.Join(dir, "unfinished"), 0o700); err != nil {
 		return nil, err
 	}
-	return &Library{dir: dir, slots: make(chan struct{}, 2), views: make(chan struct{}, 2), clips: map[string][]Clip{}}, nil
+	old, _ := filepath.Glob(filepath.Join(dir, "unfinished", exportPrefix+"*"))
+	for _, f := range old { // downloads nobody can ask for any more
+		os.Remove(f)
+	}
+	return &Library{dir: dir, slots: make(chan struct{}, 2), views: make(chan struct{}, 2), making: make(chan struct{}, 1), clips: map[string][]Clip{}, exports: map[string]*Export{}}, nil
 }
 
 func (l *Library) path(c Clip) string { return filepath.Join(l.dir, c.File) }

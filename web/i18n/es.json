@@ -203,5 +203,16 @@
   "mode_always": "Siempre",
   "minutes": "Duración máxima de cada archivo",
   "n_minutes": "{n} min",
-  "minutes_note": "Una grabación más larga sigue en el archivo siguiente. Cada archivo se puede ver cuando termina."
+  "minutes_note": "Una grabación más larga sigue en el archivo siguiente. Cada archivo se puede ver cuando termina.",
+  "leave_full": "Salir de pantalla completa",
+  "this_movement": "Este movimiento",
+  "whole_file": "Archivo entero",
+  "with_clock": "Incluir el reloj en el vídeo",
+  "with_clock_note": "Tarda más, porque hay que convertir el vídeo.",
+  "making": "Preparando el vídeo: {n} %",
+  "making_ready": "Listo. La descarga ha empezado.",
+  "download_again": "Descargar de nuevo",
+  "close": "Cerrar",
+  "error_export_failed": "No se pudo preparar el vídeo.",
+  "error_export_busy": "Se están preparando otros vídeos. Prueba en un momento."
 }

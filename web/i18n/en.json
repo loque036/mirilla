@@ -203,5 +203,16 @@
   "mode_always": "Always",
   "minutes": "Longest video file",
   "n_minutes": "{n} min",
-  "minutes_note": "A longer recording continues in the next file. You can watch a file once it is finished."
+  "minutes_note": "A longer recording continues in the next file. You can watch a file once it is finished.",
+  "leave_full": "Leave full screen",
+  "this_movement": "This movement",
+  "whole_file": "Whole file",
+  "with_clock": "Draw the clock into the video",
+  "with_clock_note": "Takes longer, because the video has to be converted.",
+  "making": "Preparing the video: {n} %",
+  "making_ready": "Ready. The download has started.",
+  "download_again": "Download again",
+  "close": "Close",
+  "error_export_failed": "Couldn’t prepare the video.",
+  "error_export_busy": "Other videos are being prepared. Try again in a moment."
 }
