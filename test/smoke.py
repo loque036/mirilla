@@ -187,9 +187,15 @@ def browser():
         assert page.evaluate(playing), "not back at once"
         assert page.evaluate(moving), "back but standing still"
         assert not sockets, len(sockets)
-        # Full quality starts with the last picture, and a longer break ends the connection.
+        # Without a low-resolution stream, the camera's page goes on with the same video.
+        page.click(".grid .pic >> nth=1")
+        page.wait_for_selector("#big")
+        assert page.evaluate(playing) and not sockets, len(sockets)
+        page.click(".head [data-a=go]")
+        page.wait_for_selector(".grid")
+        # Otherwise full quality starts with the last picture.
         still = "async (go) => { document.querySelector(go).click(); while (!document.querySelector('#big')) await new Promise((r) => setTimeout(r)); const s = document.querySelector('#big .still'); return !s.hidden && s.width > 100 }"
-        assert page.evaluate(still, ".grid .pic:nth-child(2)"), "no picture while waiting"
+        assert page.evaluate(still, ".grid .pic:nth-child(1)"), "no picture while waiting"
         page.wait_for_function(playing, timeout=30_000)
         assert page.is_hidden("#big .still") and len(sockets) == 1, len(sockets)
         page.click(".head [data-a=go]")
