@@ -17,7 +17,7 @@ import (
 // recording tells how recording is set up and what it is doing right now.
 func (s *Server) recording(w http.ResponseWriter, _ *http.Request) {
 	used, free := s.rec.Library.Space()
-	reply(w, 200, map[string]any{"settings": s.store.Recording(), "used": used, "free": free, "cameras": s.rec.Status()})
+	reply(w, 200, map[string]any{"settings": s.store.Recording(), "used": used, "free": free, "shrink": s.rec.Library.CanSqueeze(), "cameras": s.rec.Status()})
 }
 
 func (s *Server) setRecording(w http.ResponseWriter, r *http.Request) {
@@ -25,7 +25,10 @@ func (s *Server) setRecording(w http.ResponseWriter, r *http.Request) {
 	if !read(w, r, &f) {
 		return
 	}
-	if f.Days < 1 || f.Days > 365 || f.Before < 1 || f.Before > 30 || f.After < 3 || f.After > 120 || f.Minutes < 1 || f.Minutes > 60 {
+	if f.Size == "" { // a page from before this could be chosen
+		f.Size = s.store.Recording().Size
+	}
+	if _, ok := record.Sizes[f.Size]; !ok || f.Days < 1 || f.Days > 365 || f.Before < 1 || f.Before > 30 || f.After < 3 || f.After > 120 || f.Minutes < 1 || f.Minutes > 60 {
 		fail(w, 400, "bad_request")
 		return
 	}

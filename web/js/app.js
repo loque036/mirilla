@@ -858,6 +858,8 @@ function modes(c) {
   return segment('mode', `${id}/${current}`, ['off', 'moving', 'always'].map((m) => [`${id}/${m}`, t('mode_' + m)]), c?.name || t('all_cameras'));
 }
 
+const playsH265 = () => document.createElement('video').canPlayType('video/mp4; codecs="hvc1.1.6.L120.90"') !== '';
+
 async function drawRecordingSetup() {
   const d = await api('GET', 'recording').catch((e) => toast(errorText(e)));
   if (!d || !route().setup) return;
@@ -870,7 +872,8 @@ async function drawRecordingSetup() {
         <div class="tune" ${c.record ? '' : 'hidden'}><label class="soft sm">${esc(t('sensitivity'))}<input type="range" min="1" max="10" value="${c.sensitivity}" data-rec="${c.id}"></label><div class="meter" aria-hidden="true"><span></span></div>
           <button class="btn masked" data-a="mask" data-v="${c.id}">${ICONS.mask}<span>${esc(maskText(c))}</span></button></div></div>`)
       .join('') || `<p class="soft">${esc(t('empty_title'))}</p>`}</div></div>
-    <div class="card">${pick('days', [3, 7, 14, 30, 60, 90], 'n_days')}${pick('before', [3, 5, 10, 15], 'n_seconds')}${pick('after', [5, 10, 20, 30, 60], 'n_seconds')}${pick('minutes', [1, 2, 5, 10, 15, 30, 60], 'n_minutes')}<p class="soft sm gap">${esc(t('minutes_note'))}</p><p class="soft sm" id="space"></p></div></div>`;
+    <div class="card">${pick('days', [3, 7, 14, 30, 60, 90], 'n_days')}${pick('before', [3, 5, 10, 15], 'n_seconds')}${pick('after', [5, 10, 20, 30, 60], 'n_seconds')}${pick('minutes', [1, 2, 5, 10, 15, 30, 60], 'n_minutes')}<p class="soft sm gap">${esc(t('minutes_note'))}</p>
+      <label class="f">${esc(t('size'))}<select data-set="size" ${d.shrink || s.size !== 'original' ? '' : 'disabled'}>${['original', 'small', 'smallest'].map((x) => `<option value="${x}" ${x === s.size ? 'selected' : ''}>${esc(t('size_' + x))}</option>`).join('')}</select></label><p class="soft sm gap">${esc(t(!d.shrink ? 'size_no_chip' : playsH265() ? 'size_note' : 'size_no_play'))}</p><p class="soft sm" id="space"></p></div></div>`;
   $$('input[type=range]').forEach(slide);
   showMeters(d);
   meters = setInterval(async () => {
@@ -1026,7 +1029,7 @@ async function saveRecordCamera(id, change) {
 
 async function saveRecordingSetting(name, value) {
   const { settings } = await api('GET', 'recording');
-  await api('PUT', 'recording', { ...settings, [name]: +value });
+  await api('PUT', 'recording', { ...settings, [name]: name === 'size' ? value : +value });
 }
 
 const HUES = [[265, 'blue'], [195, 'teal'], [310, 'violet'], [5, 'rose']];

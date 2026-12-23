@@ -37,10 +37,11 @@ Open `http://<your server>:8080` and create the first user straight away: until 
 Open **Recordings**, then the settings button, and choose for each camera: off, on movement, or always. On movement, a clip starts a few seconds before something moves. With always, everything is saved and the timeline marks where something moved. The bar next to each camera shows the movement right now, so you can set the sensitivity while somebody walks past. Under **Ignored areas** you paint over what moves but doesn’t matter, such as trees or a road.
 
 - The original video is saved as MP4 without converting it. Cameras must send H.264 or H.265.
+- **Video size** can make new recordings smaller by converting them to H.265 on an Intel or AMD graphics chip. Give the container the chip (`devices: ["/dev/dri:/dev/dri"]`) and the group that owns `/dev/dri/renderD128` (`group_add`). Set `MIRILLA_GPU` if it has another name. A video that can’t be converted, or wouldn’t get smaller, stays as it is.
 - Movement is searched for in the low-resolution stream. Without one, the full picture has to be decoded, which takes much more processor time.
 - No file gets longer than 5 minutes, or the time you choose (1 to 60); the recording continues in the next one. A file can be watched once it is finished.
 - Recordings are deleted after 14 days, or the time you choose. When less than 5 % of the disk is free (at least 1 GB, at most 20 GB), the oldest go first.
-- They are saved in `/data/recordings` as, for example, `front_door/2026-12-23/front_door-20261223_233506.mp4`. The time in the name is the camera's own; the folder's date is the server's, so set the `TZ` variable to your time zone (UTC otherwise). You can copy the files anywhere, but don't rename or move them.
+- They are saved in `/data/recordings` as, for example, `front_door/2026-12-23/front_door-20261223_233506.mp4`. The time in the name is the camera's own; the folder's date is the server's, so set the `TZ` variable to your time zone (UTC otherwise). You can copy the files anywhere, but don't rename or move them. The small pictures for the list are in the hidden folder `.pictures`.
 - To use another disk, mount it in the container and set `MIRILLA_RECORDINGS` to its path. The files belong to user 1000.
 
 ## Your data

@@ -104,15 +104,17 @@ func (m Mask) Covers(cell int) bool {
 const DefaultSensitivity = 6
 
 // Recording says how long to keep recordings, and how many seconds to save
-// before and after movement. No file gets longer than Minutes.
+// before and after movement. No file gets longer than Minutes. Size is
+// "original", or how small videos are made.
 type Recording struct {
-	Days    int `json:"days"`
-	Before  int `json:"before"`
-	After   int `json:"after"`
-	Minutes int `json:"minutes"`
+	Days    int    `json:"days"`
+	Before  int    `json:"before"`
+	After   int    `json:"after"`
+	Minutes int    `json:"minutes"`
+	Size    string `json:"size"`
 }
 
-var defaultRecording = Recording{Days: 14, Before: 5, After: 10, Minutes: 5}
+var defaultRecording = Recording{Days: 14, Before: 5, After: 10, Minutes: 5, Size: "original"}
 
 // Place groups cameras, usually a house, and sets the time on their clocks.
 type Place struct {
@@ -490,6 +492,9 @@ func (s *Store) Recording() Recording {
 	r := *s.d.Recording
 	if r.Minutes == 0 { // saved before this could be chosen
 		r.Minutes = defaultRecording.Minutes
+	}
+	if r.Size == "" {
+		r.Size = defaultRecording.Size
 	}
 	return r
 }

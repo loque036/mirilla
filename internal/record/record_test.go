@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -348,7 +349,7 @@ func TestRealVideo(t *testing.T) {
 		t.Fatalf("%d chunks, want 4", n)
 	}
 	writeNote(file, note{start.UnixMilli(), true, [][2]int64{{2000, 3000}, {4000, 9000}, {9500, 9900}}})
-	if err := l.finish(context.Background(), file, "Door", time.UTC); err != nil {
+	if err := l.finish(context.Background(), file, "Door", time.UTC, "small"); err != nil {
 		t.Fatal(err)
 	}
 	clips := l.Clips("cam_a1", start.Add(-time.Second), start.Add(time.Second))
@@ -371,6 +372,12 @@ func TestRealVideo(t *testing.T) {
 	if len(l.leftovers()) != 0 {
 		t.Error("the stream was not cleaned up")
 	}
+	// The picture has a folder of its own; one from before that moves there.
+	beside := picturePath(video)
+	if _, err := os.Stat(beside); err == nil || !strings.HasPrefix(picture, filepath.Join(l.dir, pictures)) {
+		t.Error("the picture is next to the video", picture)
+	}
+	os.Rename(picture, beside)
 	// Without the list, the videos know what they are.
 	os.Remove(filepath.Join(l.dir, listName))
 	again := &Library{dir: l.dir, slots: l.slots, clips: map[string][]Clip{}}
@@ -379,6 +386,12 @@ func TestRealVideo(t *testing.T) {
 	}
 	if got := again.Clips("cam_a1", start.Add(-time.Second), start.Add(time.Second)); len(got) != 1 || got[0].Start != clips[0].Start || got[0].File != clips[0].File || got[0].Size != clips[0].Size || !got[0].Always || !reflect.DeepEqual(got[0].Moves, clips[0].Moves) || len(got[0].Moves) != 2 || got[0].Moves[1] != [2]int64{4000, got[0].Length} {
 		t.Errorf("found again: %+v, was %+v", got, clips)
+	}
+	if _, err := os.Stat(picture); err != nil {
+		t.Error("the picture did not move", err)
+	}
+	if _, err := os.Stat(beside); err == nil {
+		t.Error("the picture is still next to the video")
 	}
 }
 
@@ -398,5 +411,52 @@ func TestMask(t *testing.T) {
 	}
 	if n, _ := seen(110); n < 15 {
 		t.Errorf("movement next to the mask was seen in only %d of 30 frames", n)
+	}
+}
+
+// TestSqueeze makes a recording smaller where there is a graphics chip, and
+// checks that nothing is lost where the chip fails.
+func TestSqueeze(t *testing.T) {
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("no ffmpeg")
+	}
+	stream, err := exec.Command("ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=10:duration=6", "-f", "lavfi", "-i", "sine=duration=6",
+		"-vf", "noise=alls=20:allf=t", "-c:v", "libx264", "-preset", "ultrafast", "-b:v", "8M", "-g", "20", "-pix_fmt", "yuv420p", "-c:a", "aac", "-f", "mpegts", "pipe:1").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	try := func(device, codec string) int64 {
+		l := openTestLibrary(t)
+		l.device.Store(&device)
+		start := time.Now().Truncate(time.Millisecond)
+		file := l.unfinished("cam_a1", start)
+		if err := os.WriteFile(file, stream, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := l.finish(context.Background(), file, "Door", time.UTC, "small"); err != nil {
+			t.Fatal(err)
+		}
+		path, picture, ok := l.Files("cam_a1", start.UnixMilli())
+		v, err := inspect(context.Background(), path)
+		if !ok || err != nil || v.codec != codec || v.width != 1280 || v.length < 5*time.Second || !exists(picture) {
+			t.Fatalf("%q: %+v %v, picture %v", device, v, err, exists(picture))
+		}
+		if c, ok := parseComment(v.comment); !ok || c.Start != start.UnixMilli() {
+			t.Error("the video doesn't know what it is:", v.comment)
+		}
+		if s, _ := exec.Command("ffprobe", "-v", "error", "-select_streams", "a", "-show_entries", "stream=codec_name", "-of", "csv=p=0", path).Output(); strings.TrimSpace(string(s)) != "aac" {
+			t.Errorf("sound: %q", s)
+		}
+		return l.used
+	}
+	full := try("/dev/null", "h264")
+	device := findEncoder(context.Background())
+	if device == "" {
+		t.Skip("no graphics chip")
+	}
+	if small := try(device, "hevc"); small > full/2 {
+		t.Errorf("%d bytes, was %d", small, full)
+	} else {
+		t.Logf("%d bytes, was %d", small, full)
 	}
 }

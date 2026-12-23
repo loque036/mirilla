@@ -65,6 +65,10 @@ func (r *Recorder) Run(ctx context.Context) {
 	r.mu.Unlock()
 	r.Sync()
 	r.running.Go(func() {
+		device := findEncoder(ctx)
+		r.Library.device.Store(&device)
+	})
+	r.running.Go(func() {
 		if err := r.Library.load(ctx); err != nil {
 			slog.Error("reading the recordings", "err", err)
 			return
@@ -107,7 +111,7 @@ func (r *Recorder) finish(file string) {
 			}
 		}
 	}
-	if err := r.Library.finish(ctx, file, name, zone); err != nil && ctx.Err() == nil {
+	if err := r.Library.finish(ctx, file, name, zone, r.settings().Size); err != nil && ctx.Err() == nil {
 		slog.Error("finishing a recording", "err", err)
 	}
 }

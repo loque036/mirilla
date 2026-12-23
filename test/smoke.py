@@ -220,6 +220,7 @@ def browser():
         # The first camera records all the time from here on; looked at in the end.
         with page.expect_response("**/api/recording"):
             page.select_option("[data-set=minutes]", "1")
+        assert page.is_disabled("[data-set=size]"), "there is no graphics chip here"
         page.click(".rcam >> nth=0 >> [data-v$='/always']")
         page.wait_for_selector(".rcam >> nth=0 >> [data-v$='/always'][aria-pressed=true]")
         page.click(".rcam >> nth=1 >> [data-v$='/moving']")
