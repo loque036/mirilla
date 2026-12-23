@@ -202,7 +202,7 @@ def browser():
         page.wait_for_selector(".grid")
         page.wait_for_function(playing, timeout=30_000)
         # Checked further down, once the connections had time to end.
-        idle, fresh = page.context.new_page(), []
+        idle, fresh = chrome.new_context(storage_state=page.context.storage_state(), locale="en-GB").new_page(), []
         idle.on("pageerror", lambda e: problems.append(str(e)))
         idle.on("websocket", fresh.append)
         idle.goto(BASE + "/#live")
