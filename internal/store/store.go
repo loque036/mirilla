@@ -52,8 +52,10 @@ type Camera struct {
 	// Fit says how to get it into another shape: whole, crop or stretch.
 	Shape string `json:"shape,omitempty"`
 	Fit   string `json:"fit,omitempty"`
-	// Record saves video when something moves. Sensitivity goes from 1 to 10.
+	// Record saves video when something moves, with Always also when nothing
+	// does. Sensitivity goes from 1 to 10.
 	Record      bool `json:"record,omitempty"`
+	Always      bool `json:"always,omitempty"`
 	Sensitivity int  `json:"sensitivity"`
 }
 
@@ -61,14 +63,15 @@ type Camera struct {
 const DefaultSensitivity = 6
 
 // Recording says how long to keep recordings, and how many seconds to save
-// before and after movement.
+// before and after movement. No file gets longer than Minutes.
 type Recording struct {
-	Days   int `json:"days"`
-	Before int `json:"before"`
-	After  int `json:"after"`
+	Days    int `json:"days"`
+	Before  int `json:"before"`
+	After   int `json:"after"`
+	Minutes int `json:"minutes"`
 }
 
-var defaultRecording = Recording{Days: 14, Before: 5, After: 10}
+var defaultRecording = Recording{Days: 14, Before: 5, After: 10, Minutes: 5}
 
 // Place groups cameras, usually a house, and sets the time on their clocks.
 type Place struct {
@@ -397,13 +400,13 @@ func (s *Store) SaveCamera(c Camera) (Camera, error) {
 	}
 	if c.ID == "" {
 		c.ID = "cam_" + random(6)
-		c.Record, c.Sensitivity = false, DefaultSensitivity
+		c.Record, c.Always, c.Sensitivity = false, false, DefaultSensitivity
 		s.d.Cameras = append(s.d.Cameras, c)
 		return c, s.save()
 	}
 	for i := range s.d.Cameras {
 		if old := s.d.Cameras[i]; old.ID == c.ID {
-			c.Record, c.Sensitivity = old.Record, old.Sensitivity
+			c.Record, c.Always, c.Sensitivity = old.Record, old.Always, old.Sensitivity
 			s.d.Cameras[i] = c
 			return c, s.save()
 		}
@@ -411,13 +414,13 @@ func (s *Store) SaveCamera(c Camera) (Camera, error) {
 	return c, ErrNotFound
 }
 
-// RecordCamera changes whether a camera records, and how easily.
-func (s *Store) RecordCamera(id string, record bool, sensitivity int) error {
+// RecordCamera changes when a camera records, and how easily it sees movement.
+func (s *Store) RecordCamera(id string, record, always bool, sensitivity int) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for i := range s.d.Cameras {
 		if c := &s.d.Cameras[i]; c.ID == id {
-			c.Record, c.Sensitivity = record, sensitivity
+			c.Record, c.Always, c.Sensitivity = record, record && always, sensitivity
 			return s.save()
 		}
 	}
@@ -430,7 +433,11 @@ func (s *Store) Recording() Recording {
 	if s.d.Recording == nil {
 		return defaultRecording
 	}
-	return *s.d.Recording
+	r := *s.d.Recording
+	if r.Minutes == 0 { // saved before this could be chosen
+		r.Minutes = defaultRecording.Minutes
+	}
+	return r
 }
 
 func (s *Store) SetRecording(r Recording) error {

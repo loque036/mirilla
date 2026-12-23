@@ -21,6 +21,10 @@ const ICONS = {
   grip: icon('<path d="M5 9.500h14M5 14.500h14"/>'),
   recordings: icon('<rect x="3" y="5" width="18" height="14" rx="3"/><path d="M10.500 9.500v5l4-2.500z"/>'),
   download: icon('<path d="M12 4v11M7 10.500l5 5 5-5M5 20h14"/>'),
+  play: icon('<path d="M8 5.500v13l11-6.500z" fill="currentColor"/>'),
+  pause: icon('<path d="M8.500 6v12M15.500 6v12" stroke-width="4"/>'),
+  prevClip: icon('<path d="M18 6l-9 6 9 6zM6 6v12"/>'),
+  nextClip: icon('<path d="M6 6l9 6-9 6zM18 6v12"/>'),
   plus: icon('<path d="M12 5v14M5 12h14"/>'),
 };
 
@@ -139,7 +143,7 @@ function clock(tz, at = Date.now() + clockShift) {
 // A recording shows the time it was made, live video the time now.
 const tick = () => $$('.ck').forEach((e) => {
   const { tz, at } = e.dataset;
-  e.textContent = at ? clock(tz, +at + $('video', e.parentElement).currentTime * 1000) : clock(tz);
+  e.textContent = !at ? clock(tz) : rec.t == null ? '' : clock(tz, rec.t);
 });
 
 /* live pictures */
@@ -154,7 +158,7 @@ const picture = (c, name) => `
   <video ${alike(ownShape(c), shapeOf(c)) ? 'class="near"' : ''} muted playsinline></video>
   <span class="wait"></span><span class="msg" hidden></span>
   <span class="ck" data-tz="${esc(c.tz)}"></span>
-  ${name ? `<span class="nm"><span>${esc(c.name)}</span><span class="tag" ${c.state === 'recording' ? '' : 'hidden'}>${esc(t('recording_tag'))}</span></span>` : ''}`;
+  ${name ? `<span class="nm"><span>${esc(c.name)}</span><span class="tag" ${c.moving ? '' : 'hidden'}>${esc(t('movement'))}</span></span>` : ''}`;
 
 function showState(box, c) {
   const state = box.dataset.state;
@@ -277,7 +281,7 @@ function drawCamera(c) {
   const i = c.info;
   const q = c.hasSub ? quality : 'main';
   main.innerHTML = `<div class="head"><button class="btn ic" data-a="go" data-v="live" aria-label="${esc(t('back'))}">${ICONS.back}</button><h1>${esc(c.name)}</h1>
-    ${c.hasSub ? `<div class="end">${segment('quality', q, [['main', t('full_quality')], ['sub', t('data_saver')]], t('quality'))}</div>` : ''}</div>
+    <div class="end">${me.recordings ? `<button class="btn ic" data-a="past" data-v="${c.id}" aria-label="${esc(t('recordings'))}">${ICONS.recordings}</button>` : ''}${c.hasSub ? segment('quality', q, [['main', t('full_quality')], ['sub', t('data_saver')]], t('quality')) : ''}</div></div>
     <div class="pic big fit-${c.fit}" id="big">${picture(c)}</div>
     <div class="tool">
       <button class="btn" data-a="sound" ${i.audio ? '' : 'disabled'} aria-pressed="${sound}" aria-label="${esc(t('sound'))}">${sound && i.audio ? ICONS.sound : ICONS.mute}<span class="txt">${esc(t(!i.audio ? 'no_sound' : sound ? 'sound_on' : 'sound_off'))}</span></button>
@@ -294,12 +298,15 @@ function drawCamera(c) {
 /* recordings */
 
 let meters; // timer of the page with the recording settings
-const rec = { camera: '', day: '', clips: null, open: null, shown: 60 };
-// All cameras together follow this device's days, a single one its own. No day means today.
-const dayZone = () => cameras.find((c) => c.id === rec.camera)?.tz || Intl.DateTimeFormat().resolvedOptions().timeZone;
-const today = () => new Date(Date.now() + clockShift).toLocaleDateString('sv', { timeZone: dayZone() }); // 2026-12-23
+// t is the moment on screen. open is the clip in the player, events the list.
+const rec = { camera: '', day: '', all: false, clips: null, events: [], from: 0, to: 0, t: null, open: null, shown: 60, speed: 1, drag: false };
+const STRIP = 600_000; // the lower strip shows ten minutes
+const recCamera = () => cameras.find((c) => c.id === rec.camera);
+const now = () => Date.now() + clockShift;
+const today = () => new Date(now()).toLocaleDateString('sv', { timeZone: recCamera().tz }); // 2026-12-23
 const shownDay = () => rec.day || today();
 const clipKey = (c) => `${c.camera}/${c.start}`;
+const timeText = (t, tz = recCamera().tz) => clock(tz, t).slice(11);
 const lengthText = (ms) => {
   const s = Math.max(1, Math.round(ms / 1000));
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
@@ -307,68 +314,378 @@ const lengthText = (ms) => {
 const sizeText = (b) => (b >= 1e12 ? `${(b / 1e12).toFixed(1)} TB` : b >= 1e9 ? `${(b / 1e9).toFixed(1)} GB` : `${Math.round(b / 1e6)} MB`);
 
 function drawRecordings() {
-  if (!cameras.some((c) => c.id === rec.camera)) rec.camera = '';
+  if (!cameras.length) {
+    main.innerHTML = `<div class="none"><h1>${esc(t('empty_title'))}</h1></div>`;
+    return;
+  }
+  if (!recCamera()) rec.camera = (cameras.find((c) => c.record) || cameras[0]).id;
   main.innerHTML = `<div class="head"><h1>${esc(t('recordings'))}</h1>
-    <select id="recCamera" aria-label="${esc(t('cameras'))}"><option value="">${esc(t('all_cameras'))}</option>${cameras.map((c) => `<option value="${c.id}" ${c.id === rec.camera ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select>
+    <select id="recCamera" aria-label="${esc(t('camera'))}">${cameras.map((c) => `<option value="${c.id}" ${c.id === rec.camera ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select>
     <div class="end"><span class="day"><button class="btn ic" data-a="day" data-v="-1" aria-label="${esc(t('day_before'))}">${ICONS.back}</button><input type="date" id="recDay" aria-label="${esc(t('day'))}" value="${shownDay()}" max="${today()}" required><button class="btn ic" data-a="day" data-v="1" aria-label="${esc(t('day_after'))}" ${shownDay() >= today() ? 'disabled' : ''}>${ICONS.next}</button></span>
     ${me.admin ? `<button class="btn ic" data-a="go" data-v="recordings/settings" aria-label="${esc(t('recording_settings'))}">${ICONS.settings}</button>` : ''}</div></div>
-    <div class="two recs"><div id="watch"></div><div class="list" id="clips"></div></div>`;
-  drawClip();
-  rec.clips = null;
+    <div class="two recs"><div id="watch"></div><section><div class="row gap"><h2 id="found"></h2>${segment('all', rec.all, [[false, t('this_camera')], [true, t('all')]], t('cameras'))}</div><div class="list" id="clips"></div></section></div>`;
+  clearTimeout(opening);
+  loaded = '';
+  rec.open = rec.clips = null;
+  drawPlayer();
   loadClips();
 }
 
+function drawPlayer() {
+  const cam = recCamera();
+  const quiet = !cam.info.audio;
+  $('#watch').innerHTML = `<div class="pic big fit-${cam.fit}" id="big"><video data-a="play" ${alike(ownShape(cam), shapeOf(cam)) ? 'class="near"' : ''} playsinline preload="auto" disablepictureinpicture></video><span class="ck" data-tz="${esc(cam.tz)}" data-at="rec"></span><span class="msg" id="gap" hidden></span></div>
+    <div class="tool play-tool"><button class="btn ic" data-a="skip" data-v="-1" aria-label="${esc(t('earlier'))}">${ICONS.prevClip}</button><button class="btn pri play" id="play" data-a="play"></button><button class="btn ic" data-a="skip" data-v="1" aria-label="${esc(t('later'))}">${ICONS.nextClip}</button>
+      <button class="btn ic" id="speed" data-a="speed"></button><button class="btn ic" data-a="recSound" ${quiet ? 'disabled' : ''} aria-label="${esc(t(quiet ? 'no_sound' : 'sound'))}" aria-pressed="${sound}">${sound && !quiet ? ICONS.sound : ICONS.mute}</button>
+      <a class="btn push" id="save" download aria-label="${esc(t('download'))}">${ICONS.download}<span class="txt">${esc(t('download'))}</span></a><button class="btn ic" data-a="full" aria-label="${esc(t('full_screen'))}">${ICONS.full}</button></div>
+    <div class="bar whole" id="whole" role="slider" tabindex="0" aria-label="${esc(t('time_of_day'))}" aria-valuemin="0"><div id="marks"></div><span class="fut"></span><span class="head-line"></span><div class="bub" hidden><span class="pic"><img alt=""></span><b></b></div></div>
+    <div class="hrs" id="hours"></div>
+    <div class="bar strip" id="strip"><div id="near"></div><span class="head-line"></span></div>
+    <p class="soft sm" id="barNote">${esc(t(cam.always ? 'timeline_note_always' : 'timeline_note'))}</p>`;
+  frame($('#big'), cam, cam.fit === 'whole' ? ownShape(cam) : shapeOf(cam));
+  frame($('.bub .pic'), cam);
+  const video = $('#big video');
+  video.muted = !sound;
+  video.addEventListener('timeupdate', () => {
+    if (rec.drag || !rec.open || video.seeking || video.readyState < 2 || rec.wait != null) return;
+    rec.t = rec.open.start + video.currentTime * 1000;
+    showTime();
+  });
+  video.addEventListener('loadedmetadata', () => {
+    video.playbackRate = rec.speed;
+    if (rec.wait != null) moveVideo();
+  });
+  video.addEventListener('seeked', () => rec.wait != null && moveVideo());
+  video.addEventListener('ended', () => rec.open && !rec.drag && follow());
+  video.addEventListener('play', showPlaying);
+  video.addEventListener('pause', showPlaying);
+  video.addEventListener('error', () => rec.open && showGap('unsupported_title', 'unsupported_clip'));
+  bindBars();
+  showSpeed();
+  showPlaying();
+}
+
 async function loadClips() {
-  const { day, camera } = rec;
-  let clips;
+  const { day, camera, all } = rec;
+  let d;
   try {
-    clips = (await api('GET', `clips?day=${shownDay()}&zone=${encodeURIComponent(dayZone())}&camera=${camera}`)).clips;
+    d = await api('GET', `clips?day=${shownDay()}&zone=${encodeURIComponent(recCamera().tz)}&camera=${all ? '' : camera}`);
   } catch (e) {
     if (!rec.clips) toast(errorText(e));
     return;
   }
-  const list = $('#clips');
-  if (!list || rec.day !== day || rec.camera !== camera) return; // somebody was faster
-  if (rec.clips && clips.map(clipKey).join() === rec.clips.map(clipKey).join()) return;
-  rec.clips = clips;
-  drawClips();
+  if (!$('#clips') || rec.day !== day || rec.camera !== camera || rec.all !== all) return; // somebody was faster
+  const first = !rec.clips;
+  const same = !first && rec.from === d.from && rec.list.map(clipKey).join() === d.clips.map(clipKey).join();
+  Object.assign(rec, { from: d.from, to: d.to });
+  if (!same) {
+    rec.list = d.clips;
+    rec.clips = d.clips.filter((c) => c.camera === camera).reverse(); // oldest first
+    rec.events = d.clips.flatMap(eventsOf).sort((a, b) => b.at - a.at);
+    joinEvents();
+    drawMarks();
+    drawEvents();
+  }
+  if (first) {
+    const at = rec.t != null && rec.t >= rec.from && rec.t < rec.to && (clipAt(rec.t) || !rec.moved) ? rec.t : rec.clips.at(-1)?.start;
+    rec.moved = false;
+    seek(at ?? rec.from, rec.start);
+    rec.start = false;
+  } else showTime();
 }
 
-function drawClips() {
-  const row = (c) => {
-    const cam = cameras.find((x) => x.id === c.camera);
+/* What happened: a clip that was saved because of movement, or a moving part
+   of a video that is always recorded. */
+const eventsOf = (c) =>
+  c.always
+    ? (c.moves || []).map(([a, b], i) => ({ camera: c.camera, clip: c, at: c.start + a, end: c.start + b, see: i ? Math.floor((a + 2000) / 1000) : null }))
+    : [{ camera: c.camera, clip: c, at: c.start, end: c.start + c.length, see: null }];
+
+// Movement that goes on in the next file is still one movement.
+function joinEvents() {
+  const latest = {};
+  rec.events = rec.events
+    .reverse()
+    .filter((e) => {
+      const before = latest[e.camera];
+      if (e.clip.always && before?.clip.always && before.clip !== e.clip && e.at - before.end < 10_000) {
+        before.end = Math.max(before.end, e.end);
+        return false;
+      }
+      latest[e.camera] = e;
+      return true;
+    })
+    .reverse();
+}
+
+const ownEvents = () => rec.events.filter((e) => e.camera === rec.camera);
+const clipAt = (at) => rec.clips?.findLast((c) => c.start <= at && at < c.start + c.length);
+const limit = () => Math.min(rec.to - 1, now());
+
+// Puts coloured blocks on a bar. from and to are the ends of the bar.
+function blocks(box, list, from, to) {
+  box.replaceChildren(
+    ...list.map(([a, b, kind]) => {
+      const e = document.createElement('i');
+      e.className = kind;
+      e.style.left = `${((a - from) / (to - from)) * 100}%`;
+      e.style.width = `${((b - a) / (to - from)) * 100}%`;
+      return e;
+    }),
+  );
+}
+
+// Neighbours that would touch on the screen become one block.
+function merged(list, gap) {
+  const out = [];
+  for (const [a, b, kind] of list) {
+    const last = out.at(-1);
+    if (last && a - last[1] <= gap) last[1] = Math.max(last[1], b);
+    else out.push([a, b, kind]);
+  }
+  return out;
+}
+
+const spans = () => [
+  rec.clips.filter((c) => c.always).map((c) => [c.start, c.start + c.length, 'calm']),
+  ownEvents().reverse().map((e) => [e.at, e.end, 'mo']),
+];
+
+function drawMarks() {
+  const { from, to } = rec;
+  const [calm, moving] = spans().map((x) => merged(x, 30_000));
+  const inside = ([a, b, kind]) => [Math.max(a, from), Math.min(b, to), kind];
+  blocks($('#marks'), [...calm, ...moving].map(inside), from, to);
+  $('#hours').replaceChildren(
+    ...[0, 1, 2, 3, 4].map((i) => {
+      const e = document.createElement('span');
+      e.textContent = i === 4 ? '24:00' : timeText(from + ((to - from) * i) / 4).slice(0, 5);
+      return e;
+    }),
+  );
+}
+
+function showTime() {
+  if (!rec.clips || rec.t == null) return;
+  const { t: at, from, to } = rec;
+  const part = (x) => `${Math.min(Math.max((x - from) / (to - from), 0), 1) * 100}%`;
+  const bar = $('#whole');
+  $('.head-line', bar).style.left = part(at);
+  $('.fut', bar).style.left = part(now());
+  bar.setAttribute('aria-valuemax', Math.round((to - from) / 1000));
+  bar.setAttribute('aria-valuenow', Math.round((at - from) / 1000));
+  bar.setAttribute('aria-valuetext', timeText(at));
+  const [a, b] = [at - STRIP / 2, at + STRIP / 2];
+  const seen = spans().flatMap((x) => merged(x, 2000)).filter((x) => x[1] > a && x[0] < b);
+  blocks($('#near'), seen, a, b);
+  for (let m = Math.ceil(a / 120_000) * 120_000; m < b; m += 120_000) {
+    const e = document.createElement('u');
+    e.textContent = timeText(m).slice(0, 5);
+    e.style.left = `${((m - a) / STRIP) * 100}%`;
+    $('#near').append(e);
+  }
+  const event = rec.events.find((e) => e.camera === rec.camera && at >= e.at - 3500 && at < e.end);
+  $$('.clip').forEach((e) => (event && e.dataset.v === `${event.camera}/${event.at}` ? e.setAttribute('aria-current', 'true') : e.removeAttribute('aria-current')));
+  tick();
+}
+
+function showGap(title, text) {
+  const gap = $('#gap');
+  gap.hidden = !title;
+  if (!title) return;
+  const later = rec.clips.some((c) => c.start > rec.t);
+  gap.innerHTML = `${esc(t(title))}${text ? `<small>${esc(t(text))}</small>` : later ? `<button class="btn pri" data-a="skip" data-v="1">${esc(t('go_next'))}</button>` : ''}`;
+}
+
+function showPlaying() {
+  const b = $('#play');
+  const on = !$('#big video').paused;
+  b.innerHTML = on ? ICONS.pause : ICONS.play;
+  b.dataset.on = on;
+  b.setAttribute('aria-label', t(on ? 'pause' : 'play'));
+}
+
+function showSpeed() {
+  $('#speed').textContent = `${rec.speed}×`;
+  $('#speed').setAttribute('aria-label', t('speed', { n: rec.speed }));
+  $('#big video').playbackRate = rec.speed;
+}
+
+// The player is asked for one position at a time; only the latest one counts.
+function moveVideo() {
+  const video = $('#big video');
+  if (video.readyState < 1 || video.seeking) return;
+  const to = rec.wait;
+  rec.wait = null;
+  if (Math.abs(video.currentTime - to) > 0.05) video.currentTime = Math.min(to, Math.max(0, video.duration - 0.1));
+}
+
+let opening; // timer until the player gets its next clip
+let loaded = ''; // the clip it has
+function seek(at, go) {
+  rec.t = Math.max(rec.from, Math.min(limit(), at));
+  const video = $('#big video');
+  const c = clipAt(rec.t);
+  const goOn = go ?? !video.paused;
+  clearTimeout(opening);
+  if (!c) {
+    rec.open = rec.wait = null;
+    video.pause();
+    video.removeAttribute('src');
+    loaded = '';
+    video.load();
+    showGap(rec.clips.length ? 'nothing_here' : cameras.every((x) => !x.record) ? 'nothing_records' : 'no_recordings');
+    $('#save').removeAttribute('href');
+    $('#save').setAttribute('aria-disabled', 'true');
+    return showTime();
+  }
+  showGap();
+  rec.wait = (rec.t - c.start) / 1000;
+  const start = () => goOn && video.play().catch(() => {});
+  rec.open = c;
+  if (loaded === clipKey(c)) {
+    moveVideo();
+    start();
+  } else {
+    const url = `/api/clips/${clipKey(c)}`;
+    $('#save').href = `${url}/download`;
+    $('#save').removeAttribute('aria-disabled');
+    // Dragging across many clips must not load them all.
+    opening = setTimeout(() => {
+      loaded = clipKey(c);
+      video.src = `${url}/video`;
+      video.playbackRate = rec.speed;
+      start();
+    }, rec.drag ? 150 : 0);
+  }
+  showTime();
+}
+
+// At the end of a clip the next one follows, however much later it began.
+function follow() {
+  const next = rec.clips.find((c) => c.start > rec.open.start);
+  if (next) return seek(next.start, true);
+  toast(t('last_clip'));
+}
+
+function skip(way) {
+  const list = ownEvents().map((e) => Math.max(e.at - (e.clip.always ? 3000 : 0), rec.from)).reverse();
+  // A camera that always records may have had a quiet day: then go from file to file.
+  const starts = list.length ? list : rec.clips.map((c) => c.start);
+  const to = way > 0 ? starts.find((x) => x > rec.t + 500) : starts.findLast((x) => x < rec.t - 3000);
+  if (to == null) return toast(t(way > 0 ? 'last_clip' : 'first_clip'));
+  seek(to);
+}
+
+function bindBars() {
+  const whole = $('#whole');
+  const strip = $('#strip');
+  const bub = $('.bub');
+  const place = (e) => {
+    const r = whole.getBoundingClientRect();
+    return Math.max(0, Math.min(1, (e.clientX - r.left) / r.width));
+  };
+  const timeAt = (e) => rec.from + place(e) * (rec.to - rec.from);
+  // Movement next to the pointer counts as hit, because the marks are narrow.
+  const near = (at) => {
+    const reach = ((rec.to - rec.from) / whole.clientWidth) * (clipAt(at) ? 3 : 6);
+    const away = (e) => (at < e.at ? e.at - at : at > e.end ? at - e.end : 0);
+    return ownEvents().filter((e) => away(e) <= reach).sort((a, b) => away(a) - away(b))[0];
+  };
+  const target = (at) => {
+    const e = near(at);
+    return e && (at < e.at || at >= e.end) ? (e.clip.always ? Math.max(e.at - 3000, rec.from) : e.at) : at;
+  };
+  let looking;
+  const look = (e) => {
+    const at = timeAt(e);
+    bub.hidden = !rec.clips || at > limit();
+    if (bub.hidden) return;
+    const w = whole.clientWidth;
+    bub.style.left = `${Math.max(92, Math.min(w - 92, place(e) * w))}px`;
+    const event = near(at);
+    const to = event && (at < event.at || at >= event.end) ? event.at : at;
+    const c = event?.clip || clipAt(at);
+    $('b', bub).textContent = c ? timeText(to).slice(0, 5) : `${timeText(at).slice(0, 5)} · ${t('nothing')}`;
+    $('.pic', bub).hidden = !c;
+    if (!c) return;
+    const from = clipAt(to) || c;
+    // One picture per ten seconds is plenty, and the browser keeps them.
+    const url = `/api/clips/${clipKey(from)}/picture${from.always ? `?at=${Math.max(0, Math.round((to - from.start) / 10_000) * 10)}` : ''}`;
+    const img = $('img', bub);
+    if (img.getAttribute('src') === url) return;
+    clearTimeout(looking);
+    looking = setTimeout(() => (img.src = url), 120);
+  };
+  const release = () => {
+    rec.drag = false;
+    bub.hidden = true;
+  };
+  let go = false;
+  const grab = (box, e) => {
+    if (!rec.clips || e.button) return false;
+    box.setPointerCapture(e.pointerId);
+    go = !$('#big video').paused;
+    $('#big video').pause();
+    return (rec.drag = true);
+  };
+  const drop = () => {
+    if (!rec.drag) return;
+    release();
+    seek(rec.t, go);
+  };
+  whole.onpointerdown = (e) => {
+    if (!grab(whole, e)) return;
+    look(e);
+    seek(target(timeAt(e)), false);
+  };
+  whole.onpointermove = (e) => {
+    look(e);
+    if (rec.drag) seek(target(timeAt(e)), false);
+  };
+  whole.onpointerup = drop;
+  whole.onpointercancel = drop;
+  whole.onpointerleave = () => rec.drag || (bub.hidden = true);
+  whole.onkeydown = (e) => {
+    const step = { ArrowLeft: -5, ArrowRight: 5, PageDown: -600, PageUp: 600 }[e.key];
+    if (!step || !rec.clips) return;
+    e.preventDefault();
+    seek(rec.t + step * 1000);
+  };
+  let x;
+  let from;
+  strip.onpointerdown = (e) => grab(strip, e) && ([x, from] = [e.clientX, rec.t]);
+  strip.onpointermove = (e) => rec.drag && seek(from - ((e.clientX - x) / strip.clientWidth) * STRIP, false);
+  strip.onpointerup = drop;
+  strip.onpointercancel = drop;
+}
+
+function drawEvents() {
+  const row = (e) => {
+    const cam = cameras.find((x) => x.id === e.camera);
     if (!cam) return '';
-    return `<button class="clip" data-a="clip" data-v="${clipKey(c)}" ${rec.open && clipKey(rec.open) === clipKey(c) ? 'aria-current="true"' : ''}><img src="/api/clips/${clipKey(c)}/picture" loading="lazy" alt=""><span><b>${esc(clock(cam.tz, c.start).slice(11))}</b><br><span class="soft sm">${esc(`${cam.name} · ${lengthText(c.length)}`)}</span></span></button>`;
+    return `<button class="clip" data-a="event" data-v="${e.camera}/${e.at}"><img src="/api/clips/${clipKey(e.clip)}/picture${e.see == null ? '' : `?at=${e.see}`}" loading="lazy" alt=""><span><b>${esc(timeText(e.at, cam.tz))}</b><br><span class="soft sm">${esc(`${rec.all ? cam.name + ' · ' : ''}${lengthText(e.end - e.at)}`)}</span></span></button>`;
   };
   const off = cameras.every((c) => !c.record);
-  $('#clips').innerHTML = rec.clips.length
-    ? rec.clips.slice(0, rec.shown).map(row).join('') + (rec.clips.length > rec.shown ? `<button class="btn" data-a="more">${esc(t('show_more'))}</button>` : '')
-    : `<p class="soft">${esc(t(off ? 'nothing_records' : 'no_recordings'))}</p>${off && me.admin ? `<button class="btn pri" data-a="go" data-v="recordings/settings">${esc(t('choose_cameras'))}</button>` : ''}`;
-}
-
-function drawClip() {
-  const c = rec.open;
-  const cam = c && cameras.find((x) => x.id === c.camera);
-  if (!cam) {
-    rec.open = null;
-    $('#watch').innerHTML = `<div class="pic big blank">${ICONS.recordings}<span>${esc(t('choose_recording'))}</span></div>`;
-    return;
-  }
-  const url = `/api/clips/${clipKey(c)}`;
-  $('#watch').innerHTML = `<div class="pic big fit-${cam.fit}" id="big"><video src="${url}/video" controls controlslist="nofullscreen nodownload" disablepictureinpicture autoplay playsinline></video><span class="ck" data-tz="${esc(cam.tz)}" data-at="${c.start}"></span><span class="msg" hidden>${esc(t('unsupported_title'))}<small>${esc(t('unsupported_clip'))}</small></span></div>
-    <div class="tool"><span class="what"><b>${esc(cam.name)}</b> <span class="soft">${esc(`${lengthText(c.length)} · ${sizeText(c.size)}`)}</span></span>
-      <a class="btn push" href="${url}/download" download aria-label="${esc(t('download'))}">${ICONS.download}<span class="txt">${esc(t('download'))}</span></a>
-      <button class="btn" data-a="full" aria-label="${esc(t('full_screen'))}">${ICONS.full}<span class="txt">${esc(t('full_screen'))}</span></button></div>`;
-  frame($('#big'), cam, cam.fit === 'whole' ? ownShape(cam) : shapeOf(cam));
-  const video = $('#big video');
-  video.addEventListener('timeupdate', tick);
-  video.addEventListener('error', () => ($('#big .msg').hidden = false));
-  tick();
+  const n = rec.events.length;
+  $('#found').textContent = t('movements', { n });
+  $('#clips').innerHTML = n
+    ? rec.events.slice(0, rec.shown).map(row).join('') + (n > rec.shown ? `<button class="btn" data-a="more">${esc(t('show_more'))}</button>` : '')
+    : `<p class="soft">${esc(t(off ? 'nothing_records' : rec.list.length ? 'no_movement' : 'no_recordings'))}</p>${off && me.admin ? `<button class="btn pri" data-a="go" data-v="recordings/settings">${esc(t('choose_cameras'))}</button>` : ''}`;
 }
 
 /* recording settings */
 
 const choices = (now, list) => [...new Set([...list, now])].sort((a, b) => a - b);
+
+const modeOf = (c) => (!c.record ? 'off' : c.always ? 'always' : 'moving');
+
+// When one camera records, or all of them at once.
+function modes(c) {
+  const current = c ? modeOf(c) : cameras.every((x) => modeOf(x) === modeOf(cameras[0])) ? modeOf(cameras[0]) : '';
+  const id = c?.id || '';
+  return segment('mode', `${id}/${current}`, ['off', 'moving', 'always'].map((m) => [`${id}/${m}`, t('mode_' + m)]), c?.name || t('all_cameras'));
+}
 
 async function drawRecordingSetup() {
   const d = await api('GET', 'recording').catch((e) => toast(errorText(e)));
@@ -377,11 +694,11 @@ async function drawRecordingSetup() {
   const pick = (name, list, label) =>
     `<label class="f">${esc(t(name))}<select data-set="${name}">${choices(s[name], list).map((n) => `<option value="${n}" ${n === s[name] ? 'selected' : ''}>${esc(t(label, { n }))}</option>`).join('')}</select></label>`;
   main.innerHTML = `<div class="head"><button class="btn ic" data-a="go" data-v="recordings" aria-label="${esc(t('recordings'))}">${ICONS.back}</button><h1>${esc(t('recording_settings'))}</h1></div>
-    <div class="two"><div><div class="row gap"><p class="soft tip">${esc(t('sensitivity_note'))}</p>${cameras.some((c) => !c.record) ? `<button class="btn push" data-a="recordAll">${esc(t('record_all'))}</button>` : ''}</div><div class="cams" id="recCams">${cameras
-      .map((c) => `<div class="cam rcam" data-id="${c.id}"><label class="sw"><span>${esc(c.name)}<small class="state"></small></span><input type="checkbox" data-rec="${c.id}" ${c.record ? 'checked' : ''}></label>
+    <div class="two"><div><div class="row gap"><p class="soft tip">${esc(t('sensitivity_note'))}</p>${cameras.length > 1 ? `<span class="everyone"><b>${esc(t('all_cameras'))}</b>${modes()}</span>` : ''}</div><div class="cams" id="recCams">${cameras
+      .map((c) => `<div class="cam rcam" data-id="${c.id}"><div class="rhead"><span><b>${esc(c.name)}</b><small class="state soft"></small></span>${modes(c)}</div>
         <div class="tune" ${c.record ? '' : 'hidden'}><label class="soft sm">${esc(t('sensitivity'))}<input type="range" min="1" max="10" value="${c.sensitivity}" data-rec="${c.id}"></label><div class="meter" aria-hidden="true"><span></span></div></div></div>`)
       .join('') || `<p class="soft">${esc(t('empty_title'))}</p>`}</div></div>
-    <div class="card">${pick('days', [3, 7, 14, 30, 60, 90], 'n_days')}${pick('before', [3, 5, 10, 15], 'n_seconds')}${pick('after', [5, 10, 20, 30, 60], 'n_seconds')}<p class="soft sm" id="space"></p></div></div>`;
+    <div class="card">${pick('days', [3, 7, 14, 30, 60, 90], 'n_days')}${pick('before', [3, 5, 10, 15], 'n_seconds')}${pick('after', [5, 10, 20, 30, 60], 'n_seconds')}${pick('minutes', [1, 2, 5, 10, 15, 30, 60], 'n_minutes')}<p class="soft sm gap">${esc(t('minutes_note'))}</p><p class="soft sm" id="space"></p></div></div>`;
   $$('input[type=range]').forEach(slide);
   showMeters(d);
   meters = setInterval(async () => {
@@ -406,7 +723,7 @@ function showMeters(d) {
 
 async function saveRecordCamera(id, change) {
   const c = cameras.find((x) => x.id === id);
-  const want = { record: c.record, sensitivity: c.sensitivity, ...change };
+  const want = { record: c.record, always: c.always, sensitivity: c.sensitivity, ...change };
   await api('PUT', `cameras/${id}/recording`, want);
   Object.assign(c, want);
 }
@@ -698,18 +1015,49 @@ const actions = {
     const d = new Date(shownDay() + 'T12:00');
     d.setDate(d.getDate() + +v);
     const day = d.toLocaleDateString('sv');
-    Object.assign(rec, { day: day >= today() ? '' : day, shown: 60 });
+    Object.assign(rec, { day: day >= today() ? '' : day, shown: 60, t: null });
     draw();
   },
-  more: () => ((rec.shown += 120), drawClips()),
-  clip: (v) => {
-    rec.open = rec.clips.find((c) => clipKey(c) === v);
-    drawClip();
-    $$('.clip').forEach((e) => (e.dataset.v === v ? e.setAttribute('aria-current', 'true') : e.removeAttribute('aria-current')));
+  more: () => ((rec.shown += 120), drawEvents(), showTime()),
+  all: (v) => ((rec.all = v === 'true'), (rec.shown = 60), draw()),
+  past: (v) => {
+    Object.assign(rec, { camera: v, day: '', t: null, shown: 60 });
+    location.hash = 'recordings';
   },
-  recordAll: async () => {
-    for (const c of cameras.filter((x) => !x.record)) await saveRecordCamera(c.id, { record: true });
+  play: () => {
+    if (rec.drag || !rec.clips) return;
+    const video = $('#big video');
+    if (!rec.open) return skip(1);
+    if (!video.paused) return video.pause();
+    if (video.ended) return follow();
+    video.play().catch(() => {});
+  },
+  skip: (v) => skip(+v),
+  speed: () => {
+    rec.speed = { 1: 4, 4: 16, 16: 1 }[rec.speed];
+    showSpeed();
+  },
+  recSound: (_, b) => {
+    sound = !sound;
+    $('#big video').muted = !sound;
+    b.setAttribute('aria-pressed', sound);
+    b.innerHTML = sound ? ICONS.sound : ICONS.mute;
+  },
+  event: (v) => {
+    const e = rec.events.find((x) => `${x.camera}/${x.at}` === v);
+    const at = e.clip.always ? Math.max(e.at - 3000, rec.from) : e.at;
+    main.scrollTop = 0;
+    if (e.camera === rec.camera) return seek(at, true);
+    Object.assign(rec, { camera: e.camera, t: at, start: true });
+    const day = new Date(at).toLocaleDateString('sv', { timeZone: recCamera().tz }); // its own day, not this page's
+    rec.day = day >= today() ? '' : day;
     draw();
+  },
+  mode: async (v) => {
+    const [id, mode] = v.split('/');
+    for (const c of cameras.filter((x) => !id || x.id === id)) await saveRecordCamera(c.id, { record: mode !== 'off', always: mode === 'always' });
+    clearInterval(meters);
+    await drawRecordingSetup();
   },
   keepLess: async (v) => {
     await saveRecordingSetting('days', v);
@@ -874,7 +1222,8 @@ document.addEventListener('change', async (e) => {
   if (e.target.id === 'recCamera' || e.target.id === 'recDay') {
     if (!e.target.value && e.target.id === 'recDay') return;
     if (e.target.id === 'recDay') rec.day = e.target.value >= today() ? '' : e.target.value;
-    else rec.camera = e.target.value;
+    else Object.assign(rec, { camera: e.target.value, moved: true });
+    if (e.target.id === 'recDay') rec.t = null;
     rec.shown = 60;
     return draw();
   }
@@ -882,8 +1231,7 @@ document.addEventListener('change', async (e) => {
   if (set || id) {
     try {
       if (id) {
-        await saveRecordCamera(id, e.target.type === 'checkbox' ? { record: e.target.checked } : { sensitivity: +e.target.value });
-        $('.tune', e.target.closest('.rcam')).hidden = !cameras.find((c) => c.id === id).record;
+        await saveRecordCamera(id, { sensitivity: +e.target.value });
       } else {
         const n = +e.target.value;
         const { settings } = await api('GET', 'recording');
@@ -908,6 +1256,10 @@ document.addEventListener('input', (e) => {
   if (e.target.type === 'range') slide(e.target);
 });
 document.addEventListener('keydown', (e) => {
+  if (e.key === ' ' && me && route().view === 'recordings' && $('#play') && $('#dlg').hidden && !e.target.closest('button,input,select,a')) {
+    e.preventDefault();
+    actions.play();
+  }
   if (e.key === 'Escape' && !$('#dlg').hidden) {
     closeDialog();
     if (route().setup) draw(); // the choice that was not confirmed
@@ -923,6 +1275,7 @@ window.addEventListener('hashchange', () => {
 });
 
 setInterval(tick, 1000);
+let polls = 0;
 setInterval(async () => {
   if (!me || document.hidden) return;
   const known = () => [me?.admin, me?.recordings, ...cameras.map((c) => c.id)].join();
@@ -935,9 +1288,9 @@ setInterval(async () => {
   // Somebody gave or took access, or added or removed a camera.
   if (known() !== before && $('#dlg').hidden) return draw();
   count();
-  if (route().view === 'recordings' && !route().setup && !rec.day) loadClips();
+  if (route().view === 'recordings' && !route().setup && !rec.day && (!rec.all || ++polls % 6 === 0)) loadClips(); // everything is a long list
   $$('.grid .pic').forEach((box) => {
-    $('.tag', box).hidden = cameras.find((x) => x.id === box.dataset.v)?.state !== 'recording';
+    $('.tag', box).hidden = !cameras.find((x) => x.id === box.dataset.v)?.moving;
   });
   $$('.pic[data-state]').forEach((box) => {
     const c = box.id === 'big' ? route().camera : cameras.find((x) => x.id === box.dataset.v);

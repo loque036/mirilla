@@ -3,10 +3,12 @@ package record
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"math/rand/v2"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 
@@ -171,7 +173,7 @@ func TestLibrary(t *testing.T) {
 		t.Fatal(err)
 	}
 	all := l.Clips("cam_a1", time.Time{}, now)
-	if len(all) != 2 || all[0] != old || all[1] != recent || l.used != 200 {
+	if len(all) != 2 || !reflect.DeepEqual(all, []Clip{old, recent}) || l.used != 200 {
 		t.Fatalf("found %+v, %d bytes", all, l.used)
 	}
 	if got := l.Clips("cam_a1", now.Add(-time.Hour+10*time.Second), now); len(got) != 1 {
@@ -194,7 +196,7 @@ func TestLibrary(t *testing.T) {
 	if n := l.remove(func(Clip) bool { return true }, 150); n != 2 {
 		t.Errorf("removed %d", n)
 	}
-	if left := l.Clips("cam_a1", time.Time{}, now); len(left) != 1 || left[0] != c {
+	if left := l.Clips("cam_a1", time.Time{}, now); len(left) != 1 || !reflect.DeepEqual(left[0], c) {
 		t.Errorf("left: %v", left)
 	}
 	if reserve(100<<30) != 5<<30 || reserve(5<<40) != 20<<30 || reserve(4<<30) != 1<<30 {
@@ -260,10 +262,45 @@ func TestClips(t *testing.T) {
 	if got := saved(); len(got) != 1 || got[53] != run(53, 62) {
 		t.Errorf("dropped out: %v", got)
 	}
+
+	// Always: everything is saved, no file is longer than allowed, and the
+	// movement is written down next to it.
+	w.waiting = nil
+	w.always.Store(true)
+	if err := st.SetRecording(store.Recording{Days: 14, Before: 5, After: 10, Minutes: 1}); err != nil {
+		t.Fatal(err)
+	}
+	w.set(func() { w.moves = nil })
+	feed(100, 130)
+	w.moved(at(130))
+	w.moved(at(134))
+	w.moved(at(150))
+	feed(130, 158)
+	w.moved(at(158))
+	w.moved(at(162))
+	feed(158, 170)
+	w.always.Store(false) // back to movement only: that file ends
+	w.set(func() { w.until = at(165) })
+	feed(170, 190)
+	notes := map[int]note{}
+	for _, s := range []int{100, 160} {
+		b, _ := os.ReadFile(notePath(l.unfinished("cam_a1", at(s))))
+		var n note
+		json.Unmarshal(b, &n)
+		notes[s] = n
+	}
+	if got := saved(); len(got) != 2 || got[100] != run(100, 160) || got[160] != run(160, 170) {
+		t.Errorf("always: %v", got)
+	}
+	want := map[int]note{100: {true, [][2]int64{{29000, 34000}, {49000, 60000}}}, 160: {true, [][2]int64{{0, 2000}}}}
+	if !reflect.DeepEqual(notes, want) {
+		t.Errorf("movement: %+v", notes)
+	}
+
 	l.full = true
 	w.waiting = nil
-	w.moved(at(80))
-	feed(80, 82)
+	w.moved(at(280))
+	feed(280, 282)
 	if s := w.status(); len(saved()) != 0 || s.State != "disk" {
 		t.Error("recorded on a full disk", s)
 	}
@@ -296,7 +333,8 @@ func TestRealVideo(t *testing.T) {
 	if n != 4 {
 		t.Fatalf("%d chunks, want 4", n)
 	}
-	if err := l.finish(context.Background(), file, "Door", time.UTC, time.Second); err != nil {
+	writeNote(file, note{true, [][2]int64{{2000, 3000}, {4000, 4500}}})
+	if err := l.finish(context.Background(), file, "Door", time.UTC); err != nil {
 		t.Fatal(err)
 	}
 	clips := l.Clips("cam_a1", start.Add(-time.Second), start.Add(time.Second))
@@ -306,6 +344,12 @@ func TestRealVideo(t *testing.T) {
 	video, picture, _ := l.Files("cam_a1", clips[0].Start)
 	if v, err := inspect(context.Background(), video); err != nil || v.codec != "h264" || v.length < 5700*time.Millisecond {
 		t.Errorf("%+v %v", v, err)
+	}
+	if b, err := l.Preview(context.Background(), "cam_a1", clips[0].Start, time.Hour); err != nil || len(b) < 1000 || b[0] != 0xff {
+		t.Error("no preview", len(b), err)
+	}
+	if left, _ := os.ReadDir(filepath.Join(l.dir, "unfinished")); len(left) != 0 {
+		t.Error("left behind", left)
 	}
 	if s, err := os.Stat(picture); err != nil || s.Size() < 1000 {
 		t.Error("no picture", err)
@@ -319,7 +363,7 @@ func TestRealVideo(t *testing.T) {
 	if err := again.load(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if got := again.Clips("cam_a1", start.Add(-time.Second), start.Add(time.Second)); len(got) != 1 || got[0].Start != clips[0].Start || got[0].File != clips[0].File || got[0].Size != clips[0].Size {
+	if got := again.Clips("cam_a1", start.Add(-time.Second), start.Add(time.Second)); len(got) != 1 || got[0].Start != clips[0].Start || got[0].File != clips[0].File || got[0].Size != clips[0].Size || !got[0].Always || !reflect.DeepEqual(got[0].Moves, clips[0].Moves) || len(got[0].Moves) != 2 {
 		t.Errorf("found again: %+v, was %+v", got, clips)
 	}
 }

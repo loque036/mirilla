@@ -25,7 +25,7 @@ func (s *Server) setRecording(w http.ResponseWriter, r *http.Request) {
 	if !read(w, r, &f) {
 		return
 	}
-	if f.Days < 1 || f.Days > 365 || f.Before < 1 || f.Before > 30 || f.After < 3 || f.After > 120 {
+	if f.Days < 1 || f.Days > 365 || f.Before < 1 || f.Before > 30 || f.After < 3 || f.After > 120 || f.Minutes < 1 || f.Minutes > 60 {
 		fail(w, 400, "bad_request")
 		return
 	}
@@ -38,8 +38,8 @@ func (s *Server) setRecording(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) recordCamera(w http.ResponseWriter, r *http.Request) {
 	var f struct {
-		Record      bool
-		Sensitivity int
+		Record, Always bool
+		Sensitivity    int
 	}
 	if !read(w, r, &f) {
 		return
@@ -48,7 +48,7 @@ func (s *Server) recordCamera(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "bad_request")
 		return
 	}
-	if err := s.store.RecordCamera(r.PathValue("id"), f.Record, f.Sensitivity); errors.Is(err, store.ErrNotFound) {
+	if err := s.store.RecordCamera(r.PathValue("id"), f.Record, f.Always, f.Sensitivity); errors.Is(err, store.ErrNotFound) {
 		fail(w, 404, "not_found")
 		return
 	} else if err != nil {
@@ -79,19 +79,21 @@ func (s *Server) clips(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "bad_request")
 		return
 	}
+	end := day.AddDate(0, 0, 1)
 	out := []record.Clip{}
 	for _, c := range s.store.Cameras() {
 		if !u.MaySee(c) || (only != "" && c.ID != only) {
 			continue
 		}
-		out = append(out, s.rec.Library.Clips(c.ID, day, day.AddDate(0, 0, 1))...)
+		out = append(out, s.rec.Library.Clips(c.ID, day, end)...)
 	}
 	slices.SortStableFunc(out, func(a, b record.Clip) int { return int(b.Start - a.Start) })
-	reply(w, 200, map[string]any{"clips": out})
+	reply(w, 200, map[string]any{"clips": out, "from": day.UnixMilli(), "to": end.UnixMilli()})
 }
 
 // clip sends a recording or its picture. The file is looked up in the library,
-// so nothing the browser sends ends up in a path.
+// so nothing the browser sends ends up in a path. A picture is the clip's own,
+// or with ?at= the one after that many seconds.
 func (s *Server) clip(w http.ResponseWriter, r *http.Request) {
 	u, _ := r.Context().Value(userKey{}).(store.User)
 	c, ok := s.store.Camera(r.PathValue("id"))
@@ -110,6 +112,22 @@ func (s *Server) clip(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": filepath.Base(path)}))
 	default:
 		ok = false
+	}
+	if at := r.URL.Query().Get("at"); ok && at != "" && kind == "image/jpeg" {
+		seconds, err := strconv.Atoi(at)
+		if err != nil || seconds < 0 {
+			fail(w, 400, "bad_request")
+			return
+		}
+		b, err := s.rec.Library.Preview(r.Context(), c.ID, start, time.Duration(seconds)*time.Second)
+		if err != nil {
+			fail(w, 404, "clip_not_found")
+			return
+		}
+		w.Header().Set("Content-Type", kind)
+		w.Header().Set("Cache-Control", "private, max-age=3600")
+		w.Write(b)
+		return
 	}
 	var f *os.File
 	if ok {

@@ -22,21 +22,21 @@ func TestRecordingSettings(t *testing.T) {
 	}
 	c.do("PUT", "/api/cameras/"+id+"/recording", map[string]any{"record": true, "sensitivity": 11}, 400)
 	c.do("PUT", "/api/cameras/nope/recording", map[string]any{"record": true, "sensitivity": 5}, 404)
-	c.do("PUT", "/api/cameras/"+id+"/recording", map[string]any{"record": true, "sensitivity": 8}, 200)
+	c.do("PUT", "/api/cameras/"+id+"/recording", map[string]any{"record": true, "always": true, "sensitivity": 8}, 200)
 	form["name"] = "Front door"
 	c.do("PUT", "/api/cameras/"+id, form, 200)
-	if cam, _ := s.store.Camera(id); !cam.Record || cam.Sensitivity != 8 || cam.Name != "Front door" {
+	if cam, _ := s.store.Camera(id); !cam.Record || !cam.Always || cam.Sensitivity != 8 || cam.Name != "Front door" {
 		t.Errorf("changing the camera lost its recording settings: %+v", cam)
 	}
 
 	now := c.do("GET", "/api/recording", nil, 200)["settings"].(map[string]any)
-	if now["days"] != 14.0 || now["before"] != 5.0 || now["after"] != 10.0 {
+	if now["days"] != 14.0 || now["before"] != 5.0 || now["after"] != 10.0 || now["minutes"] != 5.0 {
 		t.Errorf("defaults: %v", now)
 	}
-	for _, bad := range []map[string]int{{"days": 0, "before": 5, "after": 10}, {"days": 9999, "before": 5, "after": 10}, {"days": 7, "before": 0, "after": 10}, {"days": 7, "before": 5, "after": 1}} {
+	for _, bad := range []map[string]int{{"days": 0, "before": 5, "after": 10, "minutes": 5}, {"days": 9999, "before": 5, "after": 10, "minutes": 5}, {"days": 7, "before": 0, "after": 10, "minutes": 5}, {"days": 7, "before": 5, "after": 1, "minutes": 5}, {"days": 7, "before": 5, "after": 10}, {"days": 7, "before": 5, "after": 10, "minutes": 61}} {
 		c.do("PUT", "/api/recording", bad, 400)
 	}
-	c.do("PUT", "/api/recording", map[string]int{"days": 7, "before": 3, "after": 20}, 200)
+	c.do("PUT", "/api/recording", map[string]int{"days": 7, "before": 3, "after": 20, "minutes": 5}, 200)
 	if r := s.store.Recording(); r.Days != 7 || r.Before != 3 || r.After != 20 {
 		t.Errorf("saved: %+v", r)
 	}
@@ -112,6 +112,8 @@ func TestClipsOfOtherPlacesStayHidden(t *testing.T) {
 	c.do("GET", url(hall, "video"), nil, 404)
 	c.do("GET", url(hall, "picture"), nil, 404)
 	c.do("GET", url(door, "else"), nil, 404)
+	c.do("GET", url(door, "picture?at=x"), nil, 400)
+	c.do("GET", url(hall, "picture?at=1"), nil, 404)
 
 	r, _ := http.NewRequest("GET", c.base+url(door, "download"), nil)
 	r.Header.Set("Range", "bytes=2-4")

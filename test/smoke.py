@@ -166,28 +166,74 @@ def browser():
         page.wait_for_selector("#clips [data-a=go]")
         shot("recordings-empty")
         page.click("#clips [data-a=go]")
-        page.check(".rcam >> nth=1 >> input[type=checkbox]")
+        # The first camera records all the time from here on; looked at in the end.
+        with page.expect_response("**/api/recording"):
+            page.select_option("[data-set=minutes]", "1")
+        page.click(".rcam >> nth=0 >> [data-v$='/always']")
+        page.wait_for_selector(".rcam >> nth=0 >> [data-v$='/always'][aria-pressed=true]")
+        page.click(".rcam >> nth=1 >> [data-v$='/moving']")
+        page.wait_for_selector(".rcam >> nth=1 >> [data-v$='/moving'][aria-pressed=true]")
         page.locator(".rcam >> nth=1 >> input[type=range]").fill("9")
-        page.wait_for_selector(".rcam[data-state=recording]", timeout=30_000)
+        page.wait_for_function("() => document.querySelectorAll('.rcam[data-state=recording]').length === 2", timeout=30_000)
         time.sleep(4)
         shot("recording-settings")
-        assert page.locator(".rcam >> nth=0").get_attribute("data-state") == "off"
         page.click("nav [data-v=live]")
-        page.wait_for_selector(".grid .tag:not([hidden])", timeout=12_000)
+        page.wait_for_selector(".grid .pic:nth-child(2) .tag:not([hidden])", timeout=12_000)
         page.click("nav [data-v=recordings]")
         page.click(".head [data-v='recordings/settings']")
-        page.uncheck(".rcam >> nth=1 >> input[type=checkbox]")
+        page.click(".rcam >> nth=1 >> [data-v$='/off']")
+        page.wait_for_selector(".rcam >> nth=1 >> [data-v$='/off'][aria-pressed=true]")
         page.click(".head [data-a=go]")
+        page.wait_for_selector("#recCamera")
+        page.select_option("#recCamera", index=1)
         page.wait_for_selector(".clip", timeout=20_000)
         page.wait_for_function("() => document.querySelector('.clip img').naturalWidth === 320")
         page.click(".clip")
         page.wait_for_function("() => { const v = document.querySelector('#big video'); return v?.currentTime > 1.2 && v.videoWidth === 1280 }", timeout=20_000)
         assert page.inner_text("#big .ck")[11:16] == page.inner_text(".clip b")[:5]
+        assert page.locator(".clip[aria-current]").count() == 1
+        # The timeline: preview, dragging, an empty moment and the way back.
+        mark = page.locator("#marks .mo").first.bounding_box()
+        x, y = mark["x"] + mark["width"] / 2, mark["y"] + mark["height"] / 2
+        page.mouse.move(x, y)
+        page.wait_for_function("() => { const b = document.querySelector('.bub'); return !b.hidden && b.querySelector('img').naturalWidth === 320 }")
         shot("recordings")
-        page.select_option("#recCamera", index=1)
+        now = "() => +document.querySelector('#whole').getAttribute('aria-valuenow')"
+        page.click("#play")
+        page.wait_for_function("() => document.querySelector('#big video').paused")
+        page.click(".clip")
+        page.click("#play")
+        page.wait_for_function("() => document.querySelector('#big video').paused")
+        time.sleep(0.5)
+        at, strip = page.evaluate(now), page.locator("#strip").bounding_box()
+        page.mouse.move(strip["x"] + 300, strip["y"] + 30)
+        page.mouse.down()
+        for i in range(1, 6):
+            page.mouse.move(strip["x"] + 300 - i, strip["y"] + 30)
+        page.mouse.up()
+        moved = page.evaluate(now) - at
+        assert abs(moved - 5 * 600 / strip["width"]) < 1.6, moved
+        page.wait_for_function("() => { const v = document.querySelector('#big video'); return !v.seeking && v.currentTime > 2.5 && v.paused }")
+        page.locator("#whole").press("ArrowLeft")
+        assert abs(page.evaluate(now) - at - moved + 5) <= 1, page.evaluate(now)
+        page.locator("#whole").click(position={"x": 1, "y": 20})
+        page.wait_for_selector("#gap:not([hidden]) [data-a=skip]")
+        shot("timeline-empty")
+        page.click("#gap [data-a=skip]")
+        page.wait_for_function("() => { const v = document.querySelector('#big video'); return document.querySelector('#gap').hidden && v.videoWidth === 1280 }")
+        page.click("[data-a=speed]")
+        assert page.evaluate("() => document.querySelector('#big video').playbackRate") == 4
+        page.keyboard.press("Escape")
+        page.locator("#whole").press(" ")
+        page.wait_for_function("() => !document.querySelector('#big video').paused")
+        page.click("[data-a=all][data-v=true]")
+        page.wait_for_function("() => document.querySelector('.clip')?.textContent.includes('Garden')")
+        page.click("[data-a=all][data-v=false]")
+        page.wait_for_selector(".clip")
+        page.click("[data-a=day][data-v='-1']")
         page.wait_for_selector("#clips p")
-        assert page.locator(".clip").count() == 0
-        page.select_option("#recCamera", index=0)
+        assert page.locator(".clip").count() == 0 and page.is_visible("#gap")
+        page.click("[data-a=day][data-v='1']")
         page.wait_for_selector(".clip")
 
         # A user who may only see one place, in Bulgarian, without access to the settings.
@@ -249,6 +295,21 @@ def browser():
         sh("docker", "start", "camera")
         page.wait_for_function(playing, timeout=60_000)
         print("came back on its own")
+
+        # The camera that always records: videos of a minute, with the movement marked.
+        page.click("nav [data-v=recordings]")
+        page.wait_for_selector("#recCamera")
+        page.select_option("#recCamera", index=0)
+        page.wait_for_selector(".clip", timeout=70_000)
+        page.click(".clip >> nth=-1")
+        page.wait_for_function("() => { const v = document.querySelector('#big video'); return v.videoWidth === 640 && v.currentTime > 0.5 }", timeout=20_000)
+        assert page.locator("#marks .calm").count() and page.locator("#near .calm").count()
+        page.click("[data-a=all][data-v=true]")
+        page.wait_for_selector(".clip")
+        time.sleep(1)
+        shot("timeline-always")
+        page.click("[data-a=all][data-v=false]")
+        page.wait_for_selector(".clip")
 
         page.set_viewport_size({"width": 390, "height": 800})
         page.evaluate("() => localStorage.clear()")
@@ -328,7 +389,7 @@ try:
     # A restart in the middle of a recording must not lose it.
     garden = api("GET", "/api/cameras")[1]["cameras"][1]["id"]
     assert api("PUT", f"/api/cameras/{garden}/recording", {"record": True, "sensitivity": 9})[0] == 200
-    clips = lambda: [c for d in (0, 1) for c in api("GET", f"/api/clips?zone=UTC&day={time.strftime('%Y-%m-%d', time.gmtime(time.time() - d * 86400))}")[1]["clips"]]
+    clips = lambda: [c for d in (0, 1) for c in api("GET", f"/api/clips?camera={garden}&zone=UTC&day={time.strftime('%Y-%m-%d', time.gmtime(time.time() - d * 86400))}")[1]["clips"]]
     before = len(clips())
     for _ in range(30):
         if api("GET", "/api/recording")[1]["cameras"].get(garden, {}).get("state") == "recording":
@@ -358,6 +419,18 @@ try:
         assert [s["codec_name"] for s in what["streams"]] == ["h264", "aac"] and abs(float(what["format"]["duration"]) * 1000 - c["length"]) < 700, what
         assert not sh("docker", "exec", "mirilla", "ffmpeg", "-v", "error", "-i", file, "-f", "null", "-"), "damaged video"
     assert api("PUT", f"/api/cameras/{garden}/recording", {"record": False, "sensitivity": 9})[0] == 200
+    # Recorded without a break: files of at most a minute, one right after the other.
+    whole = []
+    for _ in range(40):
+        whole = sorted((c for d in (0, 1) for c in api("GET", f"/api/clips?camera={cam['id']}&zone=UTC&day={time.strftime('%Y-%m-%d', time.gmtime(time.time() - d * 86400))}")[1]["clips"]), key=lambda c: c["start"])
+        whole = list({c["start"]: c for c in whole}.values())
+        gaps = [b["start"] - a["start"] - a["length"] for a, b in zip(whole, whole[1:])]
+        if any(abs(g) < 500 for g in gaps):
+            break
+        time.sleep(2)
+    print("always", [(c["length"], c.get("moves")) for c in whole], "gaps", gaps)
+    assert any(abs(g) < 500 for g in gaps) and all(c["always"] and c["length"] <= 60_500 for c in whole) and any(c.get("moves") for c in whole)
+    sh("docker", "exec", "mirilla", "sh", "-c", "test -z \"$(ls /data/recordings/unfinished | grep json | grep -v " + cam["id"] + ")\"")
     print("after restart", frames(cam["id"], "main"))
     assert "p@ss" not in sh("docker", "logs", "mirilla") and "p%40ss" not in sh("docker", "logs", "mirilla")
     print("all good")

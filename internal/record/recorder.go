@@ -22,7 +22,6 @@ import (
 )
 
 const (
-	maxClip    = 5 * time.Minute  // longer movement continues in the next clip
 	quiet      = 20 * time.Second // a stream that stays silent this long is dead
 	framePace  = 180 * time.Millisecond
 	reaction   = time.Second // movement is noticed a little after it starts
@@ -35,6 +34,8 @@ type Status struct {
 	State string `json:"state"`
 	// Level is the movement right now. At 1 it is enough to record.
 	Level float64 `json:"level"`
+	// Moving means that the video being saved has movement.
+	Moving bool `json:"moving"`
 }
 
 type Recorder struct {
@@ -66,7 +67,7 @@ func (r *Recorder) Run(ctx context.Context) {
 			return
 		}
 		for _, file := range left {
-			r.finish(file, time.Duration(r.settings().Before)*time.Second)
+			r.finish(file)
 		}
 	})
 	for tick := time.NewTicker(time.Minute); ; {
@@ -85,7 +86,7 @@ func (r *Recorder) Run(ctx context.Context) {
 	r.running.Wait()
 }
 
-func (r *Recorder) finish(file string, pictureAt time.Duration) {
+func (r *Recorder) finish(file string) {
 	r.mu.Lock()
 	ctx := r.ctx
 	r.mu.Unlock()
@@ -101,7 +102,7 @@ func (r *Recorder) finish(file string, pictureAt time.Duration) {
 			}
 		}
 	}
-	if err := r.Library.finish(ctx, file, name, zone, pictureAt); err != nil && ctx.Err() == nil {
+	if err := r.Library.finish(ctx, file, name, zone); err != nil && ctx.Err() == nil {
 		slog.Error("finishing a recording", "err", err)
 	}
 }
@@ -122,6 +123,7 @@ func (r *Recorder) Sync() {
 		key := media.Source(c, false) + "\n" + media.Source(c, true)
 		if w := r.workers[c.ID]; w != nil {
 			w.sensitivity.Store(int32(c.Sensitivity))
+			w.always.Store(c.Always)
 			if w.key == key {
 				continue
 			}
@@ -130,6 +132,7 @@ func (r *Recorder) Sync() {
 		ctx, stop := context.WithCancel(r.ctx)
 		w := &worker{r: r, camera: c, key: key, stop: stop}
 		w.sensitivity.Store(int32(c.Sensitivity))
+		w.always.Store(c.Always)
 		r.workers[c.ID] = w
 		r.running.Go(func() { w.run(ctx) })
 	}
@@ -160,6 +163,7 @@ type worker struct {
 	key         string
 	stop        context.CancelFunc
 	sensitivity atomic.Int32
+	always      atomic.Bool // record without movement too
 
 	mu          sync.Mutex
 	arriving    bool // video is coming in
@@ -168,6 +172,7 @@ type worker struct {
 	problem     string
 	level       float64
 	from, until time.Time // what to save because of the latest movement
+	moves       []move    // not yet written down with a clip
 
 	// Only used by the goroutine that receives the video.
 	waiting []chunk // the last seconds, in case something moves
@@ -175,10 +180,12 @@ type worker struct {
 }
 
 type openClip struct {
-	file      *os.File
-	start     time.Time
-	pictureAt time.Duration
+	file       *os.File
+	start, end time.Time
+	always     bool
 }
+
+type move struct{ from, to time.Time }
 
 func (w *worker) set(change func()) {
 	w.mu.Lock()
@@ -189,7 +196,7 @@ func (w *worker) set(change func()) {
 func (w *worker) status() Status {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	s := Status{State: "ready", Level: w.level}
+	s := Status{State: "ready", Level: w.level, Moving: w.recording && time.Now().Before(w.until)}
 	switch {
 	case w.problem != "":
 		s.State = w.problem
@@ -330,6 +337,27 @@ func (w *worker) moved(now time.Time) {
 		w.from = now.Add(-time.Duration(s.Before)*time.Second - reaction)
 	}
 	w.until = now.Add(time.Duration(s.After) * time.Second)
+	if n := len(w.moves); n > 0 && now.Sub(w.moves[n-1].to) <= time.Duration(s.After)*time.Second {
+		w.moves[n-1].to = now
+		return
+	}
+	w.moves = append(w.moves[max(0, len(w.moves)-1000):], move{now.Add(-reaction), now})
+}
+
+// movesIn takes out the movement during a clip, in milliseconds from its start.
+func (w *worker) movesIn(c *openClip) [][2]int64 {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	var out [][2]int64
+	length := c.end.Sub(c.start).Milliseconds()
+	for _, m := range w.moves {
+		from, to := max(m.from.Sub(c.start).Milliseconds(), 0), min(m.to.Sub(c.start).Milliseconds(), length)
+		if from < to {
+			out = append(out, [2]int64{from, to})
+		}
+	}
+	w.moves = slices.DeleteFunc(w.moves, func(m move) bool { return !m.to.After(c.end) })
+	return out
 }
 
 /* video */
@@ -354,33 +382,35 @@ func (w *worker) receive(ctx context.Context) error {
 	})
 }
 
-// add saves the next piece of video if something is moving, or else keeps it in
-// memory for a few seconds.
+// add saves the next piece of video if something is moving or the camera always
+// records, or else keeps it in memory for a few seconds.
 func (w *worker) add(head []byte, c chunk) {
+	always := w.always.Load()
 	var from, until time.Time
 	w.set(func() { w.arriving, from, until = true, w.from, w.until })
 	if w.clip != nil {
-		if c.at.After(until) {
+		if w.clip.always != always || !always && c.at.After(until) {
 			w.closeClip()
 		} else {
-			if c.at.Sub(w.clip.start) >= maxClip {
+			if c.end.Sub(w.clip.start) > time.Duration(w.r.settings().Minutes)*time.Minute {
 				w.closeClip()
-				w.openClip(head, c.at, 0)
+				w.openClip(head, c.at, always)
 			}
 			if w.clip != nil {
-				w.write(c.data)
+				w.write(c)
 				return
 			}
 		}
 	}
 	w.waiting = append(w.waiting, c)
-	if !c.end.Before(from) && !c.at.After(until) {
-		w.forget(from)
-		start := w.waiting[0].at
-		w.openClip(head, start, from.Sub(start)+time.Duration(w.r.settings().Before)*time.Second+reaction)
+	if always || !c.end.Before(from) && !c.at.After(until) {
+		if !always {
+			w.forget(from)
+		}
+		w.openClip(head, w.waiting[0].at, always)
 		if w.clip != nil {
 			for _, x := range w.waiting {
-				w.write(x.data)
+				w.write(x)
 			}
 			w.waiting = nil
 			return
@@ -403,7 +433,7 @@ func (w *worker) forget(before time.Time) {
 	w.waiting = slices.Delete(w.waiting, 0, n)
 }
 
-func (w *worker) openClip(head []byte, start time.Time, pictureAt time.Duration) {
+func (w *worker) openClip(head []byte, start time.Time, always bool) {
 	if w.r.Library.isFull() {
 		w.set(func() { w.problem = "disk" })
 		return
@@ -418,15 +448,24 @@ func (w *worker) openClip(head []byte, start time.Time, pictureAt time.Duration)
 		w.failed(err)
 		return
 	}
-	w.clip = &openClip{f, start, max(pictureAt, 0)}
+	w.clip = &openClip{f, start, start, always}
+	w.note(nil) // a power cut must not turn it into a clip full of movement
 	w.set(func() { w.recording, w.problem = true, "" })
 }
 
-func (w *worker) write(b []byte) {
+// note keeps what is known about the open clip next to it.
+func (w *worker) note(moves [][2]int64) {
+	if err := writeNote(w.clip.file.Name(), note{w.clip.always, moves}); err != nil {
+		w.failed(err)
+	}
+}
+
+func (w *worker) write(c chunk) {
 	if w.clip == nil {
 		return
 	}
-	if _, err := w.clip.file.Write(b); err != nil {
+	w.clip.end = c.end
+	if _, err := w.clip.file.Write(c.data); err != nil {
 		w.failed(err)
 		w.closeClip()
 	}
@@ -445,10 +484,11 @@ func (w *worker) closeClip() {
 	if c == nil {
 		return
 	}
+	w.note(w.movesIn(c))
 	w.clip = nil
 	w.set(func() { w.recording = false })
 	if err := c.file.Close(); err != nil {
 		w.failed(err)
 	}
-	w.r.running.Go(func() { w.r.finish(c.file.Name(), c.pictureAt) })
+	w.r.running.Go(func() { w.r.finish(c.file.Name()) })
 }

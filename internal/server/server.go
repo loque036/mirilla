@@ -410,17 +410,18 @@ type cameraView struct {
 	HasPassword bool       `json:"hasPassword,omitempty"`
 	Shape       string     `json:"shape"`
 	Fit         string     `json:"fit"`
-	// State is what the recorder is doing, empty when it is off.
-	State       string `json:"state,omitempty"`
-	Record      bool   `json:"record"`
-	Sensitivity int    `json:"sensitivity,omitempty"`
+	// Moving means that something moves and is being recorded.
+	Moving      bool `json:"moving"`
+	Record      bool `json:"record"`
+	Always      bool `json:"always"`
+	Sensitivity int  `json:"sensitivity,omitempty"`
 }
 
 func (s *Server) view(c store.Camera, admin bool) cameraView {
 	s.mu.Lock()
 	on, known := s.online[c.ID]
 	s.mu.Unlock()
-	v := cameraView{ID: c.ID, Name: c.Name, PlaceID: c.PlaceID, TZ: c.TZ, Online: on || !known, HasSub: c.Sub != "", Info: c.Info, Shape: c.Shape, Fit: c.Fit, Record: c.Record, State: s.rec.Status()[c.ID].State}
+	v := cameraView{ID: c.ID, Name: c.Name, PlaceID: c.PlaceID, TZ: c.TZ, Online: on || !known, HasSub: c.Sub != "", Info: c.Info, Shape: c.Shape, Fit: c.Fit, Record: c.Record, Always: c.Always, Moving: s.rec.Status()[c.ID].Moving}
 	if admin {
 		v.Sensitivity = c.Sensitivity
 		v.Main, v.Sub, v.User, v.HasPassword = c.Main, c.Sub, c.User, c.Pass != ""

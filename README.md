@@ -13,8 +13,8 @@ A small, simple viewer and recorder for home cameras. *Mirilla* is Spanish for t
 ## Plan
 
 1. **Live view:** camera grid, single camera, sound, clock, login, places with their own time, users *(done)*
-2. **Recording:** motion detection, MP4 clips with sound, automatic clean-up *(new)*
-3. **Playback:** a timeline per day, previews, clip download with the clock drawn in
+2. **Recording:** on movement or all the time, MP4 files with sound, automatic clean-up *(new)*
+3. **Playback:** a timeline per day with previews *(new)*, then downloads with the clock drawn in
 4. **Doorbells:** ring notifications and talking to the visitor, starting with TP-Link Tapo
 5. **Android app**
 
@@ -34,10 +34,11 @@ Open `http://<your server>:8080` and create the first user straight away: until 
 
 ## Recording
 
-Open **Recordings**, then the settings button, and switch on the cameras that should record. A clip starts a few seconds before something moves. The bar next to each camera shows the movement right now, so you can set the sensitivity while somebody walks past.
+Open **Recordings**, then the settings button, and choose for each camera: off, on movement, or always. On movement, a clip starts a few seconds before something moves. With always, everything is saved and the timeline marks where something moved. The bar next to each camera shows the movement right now, so you can set the sensitivity while somebody walks past.
 
 - The original video is saved as MP4 without converting it. Cameras must send H.264 or H.265.
 - Movement is searched for in the low-resolution stream. Without one, the full picture has to be decoded, which takes much more processor time.
+- No file gets longer than 5 minutes, or the time you choose (1 to 60); the recording continues in the next one. A file can be watched once it is finished.
 - Recordings are deleted after 14 days, or the time you choose. When less than 5 % of the disk is free (at least 1 GB, at most 20 GB), the oldest go first.
 - They are saved in `/data/recordings` as, for example, `front_door/2026-12-23/front_door-20261223_233506.mp4`. The time in the name is the camera's own; the folder's date is the server's, so set the `TZ` variable to your time zone (UTC otherwise). You can copy the files anywhere, but don't rename or move them.
 - To use another disk, mount it in the container and set `MIRILLA_RECORDINGS` to its path. The files belong to user 1000.
