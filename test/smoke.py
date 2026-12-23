@@ -190,7 +190,8 @@ def browser():
         page.wait_for_function("() => document.querySelector('.clip img').naturalWidth === 320")
         page.click(".clip")
         page.wait_for_function("() => { const v = document.querySelector('#big video'); return v?.currentTime > 1.2 && v.videoWidth === 1280 }", timeout=20_000)
-        assert page.inner_text("#big .ck")[11:16] == page.inner_text(".clip b")[:5]
+        seconds = lambda x: sum(int(n) * f for n, f in zip(x.split(":"), (3600, 60, 1)))
+        assert 0 <= seconds(page.inner_text("#big .ck")[11:]) - seconds(page.inner_text(".clip b")) <= 5
         assert page.locator(".clip[aria-current]").count() == 1
         # The timeline: preview, dragging, an empty moment and the way back.
         mark = page.locator("#marks .mo").first.bounding_box()

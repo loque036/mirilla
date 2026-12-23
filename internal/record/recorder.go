@@ -456,7 +456,7 @@ func (w *worker) openClip(head []byte, start time.Time, always bool) {
 
 // note keeps what is known about the open clip next to it.
 func (w *worker) note(moves [][2]int64) {
-	if err := writeNote(w.clip.file.Name(), note{w.clip.always, moves}); err != nil {
+	if err := writeNote(w.clip.file.Name(), note{w.clip.start.UnixMilli(), w.clip.always, moves}); err != nil {
 		w.failed(err)
 	}
 }
@@ -485,6 +485,11 @@ func (w *worker) closeClip() {
 	c := w.clip
 	if c == nil {
 		return
+	}
+	// The first pictures after connecting arrive in a burst, which makes the start
+	// look later than it was. By now the clock has settled.
+	if start := c.end.Add(-c.length); start.Before(c.start) {
+		c.start = start
 	}
 	w.note(w.movesIn(c))
 	w.clip = nil

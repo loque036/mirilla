@@ -282,17 +282,30 @@ func TestClips(t *testing.T) {
 	w.always.Store(false) // back to movement only: that file ends
 	w.set(func() { w.until = at(165) })
 	feed(170, 190)
+	late := &openClip{start: at(203), end: at(210), length: 10 * time.Second}
+	if f, err := os.Create(l.unfinished("cam_a1", late.start)); err == nil {
+		late.file, w.clip = f, late // three seconds of it came in a burst
+		w.closeClip()
+		os.Remove(f.Name())
+		if !late.start.Equal(at(200)) {
+			t.Error("the start was not corrected", late.start.Sub(zero))
+		}
+	}
 	notes := map[int]note{}
 	for _, s := range []int{100, 160} {
 		b, _ := os.ReadFile(notePath(l.unfinished("cam_a1", at(s))))
 		var n note
 		json.Unmarshal(b, &n)
+		if n.Start != at(s).UnixMilli() {
+			t.Error("start", s, n.Start)
+		}
+		n.Start = 0
 		notes[s] = n
 	}
 	if got := saved(); len(got) != 2 || got[100] != run(100, 160) || got[160] != run(160, 170) {
 		t.Errorf("always: %v", got)
 	}
-	want := map[int]note{100: {true, [][2]int64{{29000, 34000}, {49000, 60000}}}, 160: {true, [][2]int64{{0, 2000}}}}
+	want := map[int]note{100: {0, true, [][2]int64{{29000, 34000}, {49000, 60000}}}, 160: {0, true, [][2]int64{{0, 2000}}}}
 	if !reflect.DeepEqual(notes, want) {
 		t.Errorf("movement: %+v", notes)
 	}
@@ -333,7 +346,7 @@ func TestRealVideo(t *testing.T) {
 	if n != 4 {
 		t.Fatalf("%d chunks, want 4", n)
 	}
-	writeNote(file, note{true, [][2]int64{{2000, 3000}, {4000, 9000}, {9500, 9900}}})
+	writeNote(file, note{start.UnixMilli(), true, [][2]int64{{2000, 3000}, {4000, 9000}, {9500, 9900}}})
 	if err := l.finish(context.Background(), file, "Door", time.UTC); err != nil {
 		t.Fatal(err)
 	}

@@ -454,6 +454,7 @@ func (l *Library) unfinished(camera string, start time.Time) string {
 
 // note is what is known about a recording before it is finished.
 type note struct {
+	Start  int64      `json:"start"`
 	Always bool       `json:"always"`
 	Moves  [][2]int64 `json:"moves"`
 }
@@ -504,7 +505,8 @@ func (l *Library) finish(ctx context.Context, file, name string, zone *time.Loca
 	c := Clip{Camera: base[:i], Start: start, Length: v.length.Milliseconds()}
 	pictureAt := 5 * time.Second // about when something moved, if nothing is known
 	var known note
-	if b, err := os.ReadFile(notePath(file)); err == nil && json.Unmarshal(b, &known) == nil {
+	if b, err := os.ReadFile(notePath(file)); err == nil && json.Unmarshal(b, &known) == nil && known.Start > 0 {
+		c.Start = known.Start
 		if len(known.Moves) > 0 {
 			pictureAt = time.Duration(known.Moves[0][0])*time.Millisecond + reaction
 		}
