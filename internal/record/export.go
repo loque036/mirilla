@@ -227,11 +227,11 @@ func (l *Library) export(ctx context.Context, e *Export, clock string, zone *tim
 	args := []string{"-n", "10", "ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-progress", "pipe:1", "-nostats", "-threads", "2",
 		"-ss", seconds(time.Duration(e.from-e.pieces[0].Start) * time.Millisecond), "-f", "concat", "-safe", "0", "-i", base + ".list",
 		"-t", seconds(e.length), "-map", "0:v:0", "-map", "0:a:0?", "-map_metadata", "-1"}
+	v, err := inspect(ctx, l.path(e.pieces[0]))
+	if err != nil {
+		return err
+	}
 	if clock == "off" {
-		v, err := inspect(ctx, l.path(e.pieces[0]))
-		if err != nil {
-			return err
-		}
 		args = append(args, "-c", "copy")
 		if v.codec == "hevc" {
 			args = append(args, "-tag:v", "hvc1")
@@ -241,7 +241,19 @@ func (l *Library) export(ctx context.Context, e *Export, clock string, zone *tim
 		if err := os.WriteFile(e.path+".txt", []byte(text), 0o600); err != nil {
 			return err
 		}
-		args = append(args, "-vf", filter, "-fps_mode", "passthrough", "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-threads", "2", "-c:a", "copy")
+		// Converting can't add detail, so the file needn't get much bigger. H.264
+		// takes about twice the room of H.265.
+		var size, length int64
+		for _, c := range e.pieces {
+			size, length = size+c.Size, length+c.Length
+		}
+		rate := size * 8000 / max(length, 1) * 5 / 4
+		if v.codec == "hevc" {
+			rate *= 2
+		}
+		rate = max(rate, 500_000)
+		args = append(args, "-vf", filter, "-fps_mode", "passthrough", "-c:v", "libx264", "-preset", "veryfast", "-crf", "22",
+			"-maxrate", strconv.FormatInt(rate, 10), "-bufsize", strconv.FormatInt(2*rate, 10), "-threads", "2", "-c:a", "copy")
 	}
 	cmd := exec.CommandContext(ctx, "nice", append(args, "-movflags", "+faststart", "-y", base+".mp4")...)
 	cmd.Dir = filepath.Dir(e.path)
