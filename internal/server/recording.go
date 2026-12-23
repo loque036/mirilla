@@ -5,6 +5,7 @@ import (
 	"mime"
 	"net/http"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"time"
@@ -106,12 +107,7 @@ func (s *Server) clip(w http.ResponseWriter, r *http.Request) {
 	case "picture":
 		path, kind = picture, "image/jpeg"
 	case "download":
-		at := time.UnixMilli(start)
-		if zone, err := time.LoadLocation(c.TZ); err == nil {
-			at = at.In(zone)
-		}
-		name := c.Name + " " + at.Format("2006-01-02 15-04-05") + ".mp4"
-		w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": name}))
+		w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": filepath.Base(path)}))
 	default:
 		ok = false
 	}

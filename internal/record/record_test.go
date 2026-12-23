@@ -114,14 +114,43 @@ func openTestLibrary(t *testing.T) *Library {
 
 func fakeClip(t *testing.T, l *Library, at time.Time) Clip {
 	t.Helper()
-	c := Clip{Camera: "cam_a1", Start: at.UnixMilli(), Length: 20_000, Size: 100}
-	os.MkdirAll(filepath.Dir(l.path(c)), 0o700)
-	for _, p := range []string{l.path(c), picturePath(l.path(c))} {
-		if err := os.WriteFile(p, make([]byte, 100), 0o600); err != nil {
+	start := at.UnixMilli()
+	if err := l.Add(Clip{Camera: "cam_a1", Start: start, Length: 20_000}, "Terraza 1", time.UTC, make([]byte, 100), []byte("jpg")); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range l.clips["cam_a1"] {
+		if c.Start == start {
+			return c
+		}
+	}
+	t.Fatal("not in the library")
+	return Clip{}
+}
+
+func TestNames(t *testing.T) {
+	for in, want := range map[string]string{"Terraza 1": "terraza_1", " Jardín / Ñu ": "jardín_ñu", "Градина 2": "градина_2", "../..": "camera", "": "camera", "a.b\\c:d": "a_b_c_d"} {
+		if got := fileName(in); got != want {
+			t.Errorf("%q: %q", in, got)
+		}
+	}
+	server := time.Local
+	defer func() { time.Local = server }()
+	time.Local, _ = time.LoadLocation("Europe/Madrid")
+	sofia, _ := time.LoadLocation("Europe/Sofia")
+	l := openTestLibrary(t)
+	add := func(id string, at time.Time) {
+		if err := l.Add(Clip{Camera: id, Start: at.UnixMilli(), Length: 1000}, "Garage", sofia, []byte("x"), nil); err != nil {
 			t.Fatal(err)
 		}
 	}
-	return c
+	at := time.Date(2026, 12, 23, 23, 35, 6, 0, time.Local)
+	add("cam_a1", at)
+	add("cam_b2", at) // another camera with the same name
+	for id, want := range map[string]string{"cam_a1": "garage/2026-12-23/garage-20261224_003506.mp4", "cam_b2": "garage/2026-12-23/garage-20261224_003506_2.mp4"} {
+		if got := l.clips[id][0].File; got != want {
+			t.Errorf("%s: %s", id, got)
+		}
+	}
 }
 
 func TestLibrary(t *testing.T) {
@@ -129,7 +158,10 @@ func TestLibrary(t *testing.T) {
 	now := time.Now().Truncate(time.Millisecond)
 	old := fakeClip(t, l, now.AddDate(0, 0, -15))
 	recent := fakeClip(t, l, now.Add(-time.Hour))
-	os.WriteFile(filepath.Join(l.dir, "cam_a1", "notes.txt"), []byte("mine"), 0o600)
+	gone := fakeClip(t, l, now.Add(-2*time.Hour))
+	os.Remove(l.path(gone))
+	l = &Library{dir: l.dir, slots: l.slots, clips: map[string][]Clip{}} // a new start
+	os.WriteFile(filepath.Join(l.dir, "terraza_1", "notes.txt"), []byte("mine"), 0o600)
 
 	l.tidy(now.AddDate(0, 0, -14))
 	if _, err := os.Stat(l.path(old)); err != nil {
@@ -152,15 +184,13 @@ func TestLibrary(t *testing.T) {
 	if _, _, ok := l.Files("cam_a1", recent.Start); !ok || l.used != 100 {
 		t.Error("the recent clip is gone")
 	}
-	if _, err := os.Stat(filepath.Join(l.dir, "cam_a1", "notes.txt")); err != nil {
+	if _, err := os.Stat(filepath.Join(l.dir, "terraza_1", "notes.txt")); err != nil {
 		t.Error("removed a file that isn't a recording")
 	}
 
 	// A nearly full disk: only as much as needed goes, oldest first.
-	b := fakeClip(t, l, now.Add(-30*time.Minute))
+	fakeClip(t, l, now.Add(-30*time.Minute))
 	c := fakeClip(t, l, now.Add(-10*time.Minute))
-	l.add(b)
-	l.add(c)
 	if n := l.remove(func(Clip) bool { return true }, 150); n != 2 {
 		t.Errorf("removed %d", n)
 	}
@@ -266,7 +296,7 @@ func TestRealVideo(t *testing.T) {
 	if n != 4 {
 		t.Fatalf("%d chunks, want 4", n)
 	}
-	if err := l.finish(context.Background(), file, time.Second); err != nil {
+	if err := l.finish(context.Background(), file, "Door", time.UTC, time.Second); err != nil {
 		t.Fatal(err)
 	}
 	clips := l.Clips("cam_a1", start.Add(-time.Second), start.Add(time.Second))
@@ -274,13 +304,22 @@ func TestRealVideo(t *testing.T) {
 		t.Fatalf("%+v", clips)
 	}
 	video, picture, _ := l.Files("cam_a1", clips[0].Start)
-	if codec, length, err := inspect(context.Background(), video); err != nil || codec != "h264" || length < 5700*time.Millisecond {
-		t.Errorf("%s %v %v", codec, length, err)
+	if v, err := inspect(context.Background(), video); err != nil || v.codec != "h264" || v.length < 5700*time.Millisecond {
+		t.Errorf("%+v %v", v, err)
 	}
 	if s, err := os.Stat(picture); err != nil || s.Size() < 1000 {
 		t.Error("no picture", err)
 	}
 	if len(l.leftovers()) != 0 {
 		t.Error("the stream was not cleaned up")
+	}
+	// Without the list, the videos know what they are.
+	os.Remove(filepath.Join(l.dir, listName))
+	again := &Library{dir: l.dir, slots: l.slots, clips: map[string][]Clip{}}
+	if err := again.load(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := again.Clips("cam_a1", start.Add(-time.Second), start.Add(time.Second)); len(got) != 1 || got[0].Start != clips[0].Start || got[0].File != clips[0].File || got[0].Size != clips[0].Size {
+		t.Errorf("found again: %+v, was %+v", got, clips)
 	}
 }

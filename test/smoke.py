@@ -351,7 +351,9 @@ try:
     print("recorded", [(c["camera"] == garden, c["length"], c["size"]) for c in saved])
     assert len(saved) == before + 1 and all(c["camera"] == garden and c["length"] > 4000 for c in saved), saved
     for c in saved:
-        file = sh("docker", "exec", "mirilla", "sh", "-c", f"ls /data/recordings/{garden}/*/*_{c['length']}.mp4").strip()
+        tokyo = time.strftime("%Y%m%d_%H%M%S", time.gmtime(c["start"] // 1000 + 9 * 3600))
+        day = time.strftime("%Y-%m-%d", time.gmtime(c["start"] // 1000))
+        file = f"/data/recordings/garden/{day}/garden-{tokyo}.mp4"
         what = json.loads(sh("docker", "exec", "mirilla", "ffprobe", "-v", "error", "-show_entries", "stream=codec_name:format=duration", "-of", "json", file))
         assert [s["codec_name"] for s in what["streams"]] == ["h264", "aac"] and abs(float(what["format"]["duration"]) * 1000 - c["length"]) < 700, what
         assert not sh("docker", "exec", "mirilla", "ffmpeg", "-v", "error", "-i", file, "-f", "null", "-"), "damaged video"

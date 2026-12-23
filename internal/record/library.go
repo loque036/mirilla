@@ -19,6 +19,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode"
 )
 
 // Clip is one recording. Times are in milliseconds.
@@ -27,13 +28,18 @@ type Clip struct {
 	Start  int64  `json:"start"`
 	Length int64  `json:"length"`
 	Size   int64  `json:"size"`
+	File   string `json:"-"` // inside the library's folder
 }
 
-// Library is the folder with the recordings. There is no database: the name of
-// a file says when it starts and how long it is.
+// Library is the folder with the recordings, named for people to browse:
 //
-//	<camera>/2026-12-23/20261223T140509.250Z_32000.mp4, and .jpg for its picture
-//	unfinished/<camera>_<start>.ts while it is being recorded
+//	terraza_1/2026-12-23/terraza_1-20261223_233506.mp4, and .jpg for its picture
+//	clips.jsonl, the list of all clips
+//	unfinished/<camera ID>_<start>.ts while it is being recorded
+//
+// The time in a file's name is the camera's, the folder's date the server's.
+// Every video also carries its camera and start inside, so a lost list can be
+// put together again.
 type Library struct {
 	dir   string
 	slots chan struct{} // how many clips are finished at the same time
@@ -41,11 +47,18 @@ type Library struct {
 	mu     sync.Mutex
 	clips  map[string][]Clip // per camera, oldest first
 	used   int64
+	lines  int // in the list, removed clips included
 	loaded bool
 	full   bool
 }
 
-const stamp = "20060102T150405.000Z"
+const listName = "clips.jsonl"
+
+// line is one clip in the list.
+type line struct {
+	Clip
+	File string `json:"file"`
+}
 
 var cameraID = regexp.MustCompile(`^cam_[0-9a-f]+$`)
 
@@ -56,80 +69,170 @@ func OpenLibrary(dir string) (*Library, error) {
 	return &Library{dir: dir, slots: make(chan struct{}, 2), clips: map[string][]Clip{}}, nil
 }
 
-func (l *Library) path(c Clip) string {
-	at := time.UnixMilli(c.Start).UTC()
-	return filepath.Join(l.dir, c.Camera, at.Format(time.DateOnly), fmt.Sprintf("%s_%d.mp4", at.Format(stamp), c.Length))
-}
+func (l *Library) path(c Clip) string { return filepath.Join(l.dir, c.File) }
 
 func picturePath(video string) string { return strings.TrimSuffix(video, ".mp4") + ".jpg" }
 
-func parseName(camera, name string) (Clip, bool) {
-	at, length, ok := strings.Cut(strings.TrimSuffix(name, ".mp4"), "_")
-	start, err := time.Parse(stamp, at)
-	ms, err2 := strconv.ParseInt(length, 10, 64)
-	return Clip{Camera: camera, Start: start.UnixMilli(), Length: ms}, ok && err == nil && err2 == nil && ms >= 0 && strings.HasSuffix(name, ".mp4")
+// fileName turns a camera's name into one that works in every file system.
+func fileName(camera string) string {
+	words := strings.FieldsFunc(strings.ToLower(camera), func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && !unicode.IsMark(r)
+	})
+	return cmp.Or(strings.Join(words, "_"), "camera")
 }
 
-// load finds the recordings that are already there.
-func (l *Library) load(ctx context.Context) error {
-	found := map[string][]Clip{}
-	var used int64
-	cameras, err := os.ReadDir(l.dir)
-	if err != nil {
+// place moves a finished video and its picture to where they belong and adds
+// them to the library. Two cameras may share a name, and an hour repeats when
+// winter time begins, so a taken name gets a number.
+func (l *Library) place(c Clip, video, camera string, zone *time.Location) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	at := time.UnixMilli(c.Start)
+	name := fileName(camera)
+	folder := filepath.Join(name, at.Format(time.DateOnly))
+	if err := os.MkdirAll(filepath.Join(l.dir, folder), 0o700); err != nil {
 		return err
 	}
-	for _, e := range cameras {
-		if !e.IsDir() || !cameraID.MatchString(e.Name()) {
-			continue
+	base := name + "-" + at.In(zone).Format("20060102_150405")
+	for n := 1; ; n++ {
+		c.File = filepath.Join(folder, base+".mp4")
+		if n > 1 {
+			c.File = filepath.Join(folder, fmt.Sprintf("%s_%d.mp4", base, n))
 		}
-		err := filepath.WalkDir(filepath.Join(l.dir, e.Name()), func(_ string, f fs.DirEntry, err error) error {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			if err != nil || f.IsDir() {
-				return err
-			}
-			if c, ok := parseName(e.Name(), f.Name()); ok {
-				if i, err := f.Info(); err == nil {
-					c.Size = i.Size()
-					used += c.Size
-					found[c.Camera] = append(found[c.Camera], c)
-				}
-			}
-			return nil
-		})
-		if err != nil {
+		if _, err := os.Lstat(l.path(c)); errors.Is(err, os.ErrNotExist) {
+			break
+		} else if err != nil {
 			return err
 		}
 	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	for _, list := range found {
-		slices.SortFunc(list, byStart)
+	if err := os.Rename(video, l.path(c)); err != nil {
+		return err
 	}
-	// Clips finished during the search may or may not have been found.
-	for camera, list := range l.clips {
-		for _, c := range list {
-			if i, ok := slices.BinarySearchFunc(found[camera], c, byStart); !ok {
-				found[camera] = slices.Insert(found[camera], i, c)
-				used += c.Size
-			}
-		}
+	if err := os.Rename(picturePath(video), picturePath(l.path(c))); err != nil {
+		slog.Warn("no picture for a recording", "err", err)
 	}
-	l.clips, l.used, l.loaded = found, used, true
+	l.insert(c)
+	if err := l.list(os.O_APPEND, []Clip{c}); err != nil {
+		slog.Error("writing the list of recordings", "err", err) // the next start finds the clip
+	}
 	return nil
 }
 
-func byStart(a, b Clip) int { return cmp.Compare(a.Start, b.Start) }
-
-func (l *Library) add(c Clip) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
+func (l *Library) insert(c Clip) {
 	list := l.clips[c.Camera]
 	i, _ := slices.BinarySearchFunc(list, c, byStart)
 	l.clips[c.Camera] = slices.Insert(list, i, c)
 	l.used += c.Size
 }
+
+// list writes clips to the list: added to it with O_APPEND, or as a new one.
+func (l *Library) list(how int, clips []Clip) error {
+	var b bytes.Buffer
+	for _, c := range clips {
+		text, err := json.Marshal(line{c, c.File})
+		if err != nil {
+			return err
+		}
+		b.Write(append(text, '\n'))
+	}
+	path := filepath.Join(l.dir, listName)
+	if how == os.O_APPEND {
+		l.lines += len(clips)
+	} else {
+		l.lines = len(clips)
+		path += ".new"
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|how, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(b.Bytes())
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil && how != os.O_APPEND {
+		err = os.Rename(path, filepath.Join(l.dir, listName))
+	}
+	return err
+}
+
+func (l *Library) rewriteList() error {
+	var all []Clip
+	for _, list := range l.clips {
+		all = append(all, list...)
+	}
+	slices.SortFunc(all, byStart)
+	return l.list(os.O_TRUNC, all)
+}
+
+// load finds the recordings that are already there.
+func (l *Library) load(ctx context.Context) error {
+	files := map[string]bool{}
+	err := filepath.WalkDir(l.dir, func(path string, f fs.DirEntry, err error) error {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if err != nil {
+			return err
+		}
+		if f.IsDir() && path == filepath.Join(l.dir, "unfinished") {
+			return filepath.SkipDir
+		}
+		if name, err := filepath.Rel(l.dir, path); err == nil && f.Type().IsRegular() && strings.HasSuffix(name, ".mp4") {
+			files[name] = true
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	var found []Clip
+	b, err := os.ReadFile(filepath.Join(l.dir, listName))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	for text := range bytes.Lines(b) {
+		var x line
+		if json.Unmarshal(text, &x) == nil && files[x.File] {
+			x.Clip.File = x.File
+			found = append(found, x.Clip)
+			delete(files, x.File)
+		}
+	}
+	// Not in the list: ask the video itself. Files that aren't Mirilla's stay out.
+	for name := range files {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		v, err := inspect(ctx, filepath.Join(l.dir, name))
+		if err != nil {
+			continue
+		}
+		camera, start, ok := strings.Cut(strings.TrimPrefix(v.comment, "mirilla "), " ")
+		ms, err := strconv.ParseInt(start, 10, 64)
+		if s, serr := os.Stat(filepath.Join(l.dir, name)); ok && err == nil && serr == nil && cameraID.MatchString(camera) {
+			found = append(found, Clip{camera, ms, v.length.Milliseconds(), s.Size(), name})
+		}
+	}
+
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	known := map[string]bool{} // finished during the search
+	for _, list := range l.clips {
+		for _, c := range list {
+			known[c.File] = true
+		}
+	}
+	for _, c := range found {
+		if !known[c.File] {
+			l.insert(c)
+		}
+	}
+	l.loaded = true
+	return l.rewriteList()
+}
+
+func byStart(a, b Clip) int { return cmp.Compare(a.Start, b.Start) }
 
 // Clips returns a camera's recordings that overlap a period, oldest first.
 func (l *Library) Clips(camera string, from, to time.Time) []Clip {
@@ -208,6 +311,15 @@ func (l *Library) tidy(before time.Time) {
 		}
 	}
 	l.mu.Lock()
+	count := 0
+	for _, list := range l.clips {
+		count += len(list)
+	}
+	if l.lines > 2*count+1000 {
+		if err := l.rewriteList(); err != nil {
+			slog.Error("writing the list of recordings", "err", err)
+		}
+	}
 	// File systems may take a while to give space back, so only stop when it is really low.
 	full := free < need/4
 	if full != l.full {
@@ -244,15 +356,18 @@ func (l *Library) remove(match func(Clip) bool, bytes int64) int {
 			break
 		}
 		path := l.path(c)
+		l.mu.Lock() // no new clip may arrive while an empty folder is removed
 		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			l.mu.Unlock()
 			slog.Error("removing a recording", "err", err)
 			continue
 		}
 		os.Remove(picturePath(path))
-		os.Remove(filepath.Dir(path)) // only works once the day is empty
+		if day := filepath.Dir(path); os.Remove(day) == nil { // only works once it is empty
+			os.Remove(filepath.Dir(day))
+		}
 		freed += c.Size
 		n++
-		l.mu.Lock()
 		if i, ok := slices.BinarySearchFunc(l.clips[c.Camera], c, byStart); ok {
 			l.clips[c.Camera] = slices.Delete(l.clips[c.Camera], i, i+1)
 			l.used -= c.Size
@@ -275,8 +390,9 @@ func (l *Library) leftovers() []string {
 }
 
 // finish turns a recorded stream into an MP4 with a picture. If it fails, the
-// stream stays and is tried again at the next start.
-func (l *Library) finish(ctx context.Context, file string, pictureAt time.Duration) error {
+// stream stays and is tried again at the next start. name and zone are the
+// camera's.
+func (l *Library) finish(ctx context.Context, file, name string, zone *time.Location, pictureAt time.Duration) error {
 	select {
 	case l.slots <- struct{}{}:
 		defer func() { <-l.slots }()
@@ -295,19 +411,17 @@ func (l *Library) finish(ctx context.Context, file string, pictureAt time.Durati
 	if s, err := os.Stat(file); err == nil && s.Size() < 10*packetSize {
 		return os.Remove(file) // nothing was recorded
 	}
-	codec, length, err := inspect(ctx, file)
+	v, err := inspect(ctx, file)
 	if err != nil {
 		return err
 	}
-	c := Clip{Camera: base[:i], Start: start, Length: length.Milliseconds()}
-	final := l.path(c)
-	if err := os.MkdirAll(filepath.Dir(final), 0o700); err != nil {
-		return err
-	}
+	c := Clip{Camera: base[:i], Start: start, Length: v.length.Milliseconds()}
 	temp := strings.TrimSuffix(file, ".ts") + ".mp4"
 	defer os.Remove(temp)
-	args := []string{"-i", file, "-map", "0", "-c", "copy", "-movflags", "+faststart"}
-	if codec == "hevc" {
+	defer os.Remove(picturePath(temp))
+	args := []string{"-i", file, "-map", "0", "-c", "copy", "-movflags", "+faststart",
+		"-metadata", fmt.Sprintf("comment=mirilla %s %d", c.Camera, c.Start)}
+	if v.codec == "hevc" {
 		args = append(args, "-tag:v", "hvc1") // the name browsers and phones expect
 	}
 	if err := ffmpeg(ctx, append(args, "-y", temp)...); err != nil {
@@ -318,14 +432,13 @@ func (l *Library) finish(ctx context.Context, file string, pictureAt time.Durati
 		return err
 	}
 	c.Size = s.Size()
-	at := strconv.FormatFloat(min(pictureAt, length/2).Seconds(), 'f', 2, 64)
-	if err := ffmpeg(ctx, "-ss", at, "-i", temp, "-frames:v", "1", "-vf", "scale=320:-2", "-q:v", "5", "-update", "1", "-y", picturePath(final)); err != nil {
-		slog.Warn("no picture for a recording", "err", err)
+	at := strconv.FormatFloat(min(pictureAt, v.length/2).Seconds(), 'f', 2, 64)
+	if err := ffmpeg(ctx, "-ss", at, "-i", temp, "-frames:v", "1", "-vf", "scale=320:-2", "-q:v", "5", "-update", "1", "-y", picturePath(temp)); err != nil {
+		slog.Warn("making a picture", "err", err)
 	}
-	if err := os.Rename(temp, final); err != nil {
+	if err := l.place(c, temp, name, zone); err != nil {
 		return err
 	}
-	l.add(c)
 	return os.Remove(file)
 }
 
@@ -339,31 +452,37 @@ func ffmpeg(ctx context.Context, args ...string) error {
 	return nil
 }
 
-func inspect(ctx context.Context, file string) (codec string, length time.Duration, err error) {
+type video struct {
+	codec, comment string
+	length         time.Duration
+}
+
+func inspect(ctx context.Context, file string) (video, error) {
 	cmd := exec.CommandContext(ctx, "ffprobe", "-v", "error", "-select_streams", "v:0",
-		"-show_entries", "stream=codec_name:format=duration", "-of", "json", file)
+		"-show_entries", "stream=codec_name:format=duration:format_tags=comment", "-of", "json", file)
 	var problem tail
 	cmd.Stderr = &problem
 	out, err := cmd.Output()
 	if err != nil {
-		return "", 0, fmt.Errorf("ffprobe: %w: %s", err, &problem)
+		return video{}, fmt.Errorf("ffprobe: %w: %s", err, &problem)
 	}
 	var p struct {
 		Streams []struct {
 			Codec string `json:"codec_name"`
 		} `json:"streams"`
 		Format struct {
-			Duration string `json:"duration"`
+			Duration string            `json:"duration"`
+			Tags     map[string]string `json:"tags"`
 		} `json:"format"`
 	}
 	if err := json.Unmarshal(out, &p); err != nil {
-		return "", 0, err
+		return video{}, err
 	}
 	seconds, err := strconv.ParseFloat(p.Format.Duration, 64)
 	if err != nil || len(p.Streams) == 0 {
-		return "", 0, errors.New("the recording has no picture")
+		return video{}, errors.New("the recording has no picture")
 	}
-	return p.Streams[0].Codec, time.Duration(seconds * float64(time.Second)), nil
+	return video{p.Streams[0].Codec, p.Format.Tags["comment"], time.Duration(seconds * float64(time.Second))}, nil
 }
 
 // tail keeps the end of what a program complains about.
@@ -379,19 +498,15 @@ func (t *tail) Write(p []byte) (int, error) {
 
 func (t *tail) String() string { return string(bytes.TrimSpace(t.b)) }
 
-// Add puts a finished recording into the library.
-func (l *Library) Add(c Clip, video, picture []byte) error {
-	path := l.path(c)
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+// Add puts a recording made elsewhere into the library.
+func (l *Library) Add(c Clip, camera string, zone *time.Location, video, picture []byte) error {
+	temp := filepath.Join(l.dir, "unfinished", fmt.Sprintf("%s_%d.mp4", c.Camera, c.Start))
+	if err := os.WriteFile(picturePath(temp), picture, 0o600); err != nil {
 		return err
 	}
-	if err := os.WriteFile(picturePath(path), picture, 0o600); err != nil {
-		return err
-	}
-	if err := os.WriteFile(path, video, 0o600); err != nil {
+	if err := os.WriteFile(temp, video, 0o600); err != nil {
 		return err
 	}
 	c.Size = int64(len(video))
-	l.add(c)
-	return nil
+	return l.place(c, temp, camera, zone)
 }

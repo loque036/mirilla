@@ -87,8 +87,9 @@ func TestClipsOfOtherPlacesStayHidden(t *testing.T) {
 	hall, _ := add("Hall", "Office", "Europe/Madrid")
 	// Half past midnight in Sofia is still the day before in Madrid.
 	at := time.Date(2026, 12, 23, 22, 30, 0, 0, time.UTC).UnixMilli()
+	sofia, _ := time.LoadLocation("Europe/Sofia")
 	for _, id := range []string{door, hall} {
-		if err := s.rec.Library.Add(record.Clip{Camera: id, Start: at, Length: 9000}, []byte("0123456789"), []byte("jpg")); err != nil {
+		if err := s.rec.Library.Add(record.Clip{Camera: id, Start: at, Length: 9000}, "Front Door", sofia, []byte("0123456789"), []byte("jpg")); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -120,7 +121,7 @@ func TestClipsOfOtherPlacesStayHidden(t *testing.T) {
 	}
 	defer res.Body.Close()
 	b, _ := io.ReadAll(res.Body)
-	if name := res.Header.Get("Content-Disposition"); res.StatusCode != 206 || string(b) != "234" || !strings.Contains(name, "Door 2026-12-24 00-30-00.mp4") {
+	if name := res.Header.Get("Content-Disposition"); res.StatusCode != 206 || string(b) != "234" || !strings.Contains(name, "front_door-20261224_003000.mp4") {
 		t.Errorf("download: %d %q %q", res.StatusCode, b, name)
 	}
 }

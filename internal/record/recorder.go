@@ -9,6 +9,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -91,7 +92,16 @@ func (r *Recorder) finish(file string, pictureAt time.Duration) {
 	if ctx == nil || ctx.Err() != nil {
 		return // stopping: this is done at the next start
 	}
-	if err := r.Library.finish(ctx, file, pictureAt); err != nil && ctx.Err() == nil {
+	name, zone := "", time.Local
+	for _, c := range r.cameras() {
+		if strings.HasPrefix(filepath.Base(file), c.ID+"_") {
+			name = c.Name
+			if z, err := time.LoadLocation(c.TZ); err == nil {
+				zone = z
+			}
+		}
+	}
+	if err := r.Library.finish(ctx, file, name, zone, pictureAt); err != nil && ctx.Err() == nil {
 		slog.Error("finishing a recording", "err", err)
 	}
 }

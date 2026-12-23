@@ -39,7 +39,8 @@ Open **Recordings**, then the settings button, and switch on the cameras that sh
 - The original video is saved as MP4 without converting it. Cameras must send H.264 or H.265.
 - Movement is searched for in the low-resolution stream. Without one, the full picture has to be decoded, which takes much more processor time.
 - Recordings are deleted after 14 days, or the time you choose. When less than 5 % of the disk is free (at least 1 GB, at most 20 GB), the oldest go first.
-- They are saved in `/data/recordings`. To use another disk, mount it in the container and set `MIRILLA_RECORDINGS` to its path. The files belong to user 1000.
+- They are saved in `/data/recordings` as, for example, `front_door/2026-12-23/front_door-20261223_233506.mp4`. The time in the name is the camera's own; the folder's date is the server's, so set the `TZ` variable to your time zone (UTC otherwise). You can copy the files anywhere, but don't rename or move them.
+- To use another disk, mount it in the container and set `MIRILLA_RECORDINGS` to its path. The files belong to user 1000.
 
 ## Your data
 
