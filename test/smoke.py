@@ -61,6 +61,7 @@ def browser():
         page.on("console", lambda m: problems.append(m.text) if "Content Security" in m.text else None)
         shot = lambda name: page.screenshot(path=f"shots/{name}.png")
         page.goto(BASE)
+        page.wait_for_selector("#gate")
         shot("login")
         page.fill("[name=name]", "ana")
         page.fill("[name=password]", "long enough")
@@ -110,6 +111,7 @@ def browser():
         page.goto(BASE + "/#live")
         page.wait_for_function(playing, timeout=30_000)
         assert page.evaluate("() => document.documentElement.scrollWidth <= innerWidth")
+        assert "2 от 2" in page.inner_text("#count"), page.inner_text("#count")
         shot("phone-grid")
         assert not problems, problems
         chrome.close()

@@ -125,3 +125,5 @@ button[aria-busy=true]{opacity:.6;pointer-events:none}
 .cam:first-child{border-start-start-radius:28px;border-start-end-radius:28px}.cam:last-child{border-end-start-radius:28px;border-end-end-radius:28px}
 .cam:disabled{opacity:1}
 .ok{white-space:pre-line}.acts{flex-wrap:wrap}
+.push{margin-left:auto}.pushed{margin-right:auto}.gap{margin-bottom:12px}.under{margin-top:10px}.over{margin-top:18px}
+.f{align-content:start}

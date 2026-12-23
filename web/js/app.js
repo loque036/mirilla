@@ -159,6 +159,7 @@ function play(box, c, q) {
     }
     box.dataset.state = s;
     showState(box, c);
+    count();
   });
   players.push(p);
   return p;
@@ -235,9 +236,11 @@ function drawLive() {
   playGrid();
 }
 
+// The server checks cameras every 20 seconds; a playing picture is newer proof.
 function count() {
   const e = $('#count');
-  if (e) e.textContent = t('online_count', { on: cameras.filter((c) => c.online).length, all: cameras.length });
+  const playing = new Set($$('.pic[data-state=playing]').map((x) => x.dataset.v));
+  if (e) e.textContent = t('online_count', { on: cameras.filter((c) => c.online || playing.has(c.id)).length, all: cameras.length });
 }
 
 const CODEC = { h264: 'H.264', hevc: 'H.265' };
@@ -253,7 +256,7 @@ function drawCamera(c) {
       <button class="btn" data-a="sound" ${i.audio ? '' : 'disabled'} aria-pressed="${sound}" aria-label="${esc(t('sound'))}">${sound && i.audio ? ICONS.sound : ICONS.mute}<span class="txt">${esc(t(!i.audio ? 'no_sound' : sound ? 'sound_on' : 'sound_off'))}</span></button>
       <button class="btn" data-a="photo" aria-label="${esc(t('save_picture'))}">${ICONS.photo}<span class="txt">${esc(t('save_picture'))}</span></button>
       <button class="btn" data-a="full" aria-label="${esc(t('full_screen'))}">${ICONS.full}<span class="txt">${esc(t('full_screen'))}</span></button>
-      <span class="row" style="margin-left:auto"><button class="btn ic" data-a="step" data-v="-1" aria-label="${esc(t('previous'))}">${ICONS.back}</button><button class="btn ic" data-a="step" data-v="1" aria-label="${esc(t('next'))}">${ICONS.next}</button></span>
+      <span class="row push"><button class="btn ic" data-a="step" data-v="-1" aria-label="${esc(t('previous'))}">${ICONS.back}</button><button class="btn ic" data-a="step" data-v="1" aria-label="${esc(t('next'))}">${ICONS.next}</button></span>
     </div><p class="soft sm" id="note">${esc(q === 'main' ? streamText(i) : t('low_note'))}</p>`;
   play($('#big'), c, q);
   $('#big video').muted = !(sound && i.audio);
@@ -265,14 +268,14 @@ function drawSettings() {
   main.innerHTML = `<div class="head"><h1>${esc(t('settings'))}</h1>
     <span class="stab">${segment('tab', tab, [['cams', t('cameras')], ['gen', t('general')]], t('settings'))}</span>
     <div class="end ${tab}">${me.admin ? `<button class="fab" data-a="edit" data-v="">${ICONS.plus}${esc(t('add_camera'))}</button>` : ''}</div></div>
-    <div class="two s-${tab}"><section><h2 style="margin-bottom:12px">${esc(t('cameras'))}</h2><div class="cams">${cameras
+    <div class="two s-${tab}"><section><h2 class="gap">${esc(t('cameras'))}</h2><div class="cams">${cameras
       .map((c) => `<button class="cam" ${me.admin ? '' : 'disabled'} data-a="edit" data-v="${c.id}"><span class="dot ${c.online ? '' : 'no'}"></span><span><b>${esc(c.name)}</b><br><span class="soft sm">${esc([c.place, c.online ? streamText(c.info) : t('offline_title')].filter(Boolean).join(' · '))}</span></span>${me.admin ? ICONS.next : ''}</button>`)
       .join('') || `<p class="soft">${esc(t('empty_title'))}</p>`}</div></section>
     <section>
-      <div class="card"><h2>${esc(t('clock'))}</h2>${segment('clock', prefs.clock, [['left', t('left')], ['right', t('right')], ['off', t('off')]], t('clock'))}<p class="soft sm" style="margin-top:8px">${esc(t('clock_note'))}</p></div>
+      <div class="card"><h2>${esc(t('clock'))}</h2>${segment('clock', prefs.clock, [['left', t('left')], ['right', t('right')], ['off', t('off')]], t('clock'))}<p class="soft sm under">${esc(t('clock_note'))}</p></div>
       <div class="card"><h2>${esc(t('appearance'))}</h2><p class="lb">${esc(t('theme'))}</p>${segment('theme', prefs.theme, [['system', t('automatic')], ['light', t('light')], ['dark', t('dark')]], t('theme'))}
-        <p class="lb" style="margin-top:18px">${esc(t('colour'))}</p><div class="hue" role="group" aria-label="${esc(t('colour'))}">${HUES.map(([h, n]) => `<button data-a="hue" data-v="${h}" aria-label="${esc(t(n))}" aria-pressed="${prefs.hue === h}"></button>`).join('')}</div></div>
-      <div class="card"><h2>${esc(t('language'))}</h2><select id="lang" aria-label="${esc(t('language'))}"><option value="auto">${esc(t('same_language'))}</option>${Object.entries(LANGUAGES).map(([k, n]) => `<option value="${k}">${n}</option>`).join('')}</select><p class="soft sm" style="margin-top:12px">${esc(t('personal_note'))}</p></div>
+        <p class="lb over">${esc(t('colour'))}</p><div class="hue" role="group" aria-label="${esc(t('colour'))}">${HUES.map(([h, n]) => `<button data-a="hue" data-v="${h}" aria-label="${esc(t(n))}" aria-pressed="${prefs.hue === h}"></button>`).join('')}</div></div>
+      <div class="card"><h2>${esc(t('language'))}</h2><select id="lang" aria-label="${esc(t('language'))}"><option value="auto">${esc(t('same_language'))}</option>${Object.entries(LANGUAGES).map(([k, n]) => `<option value="${k}">${n}</option>`).join('')}</select><p class="soft sm under">${esc(t('personal_note'))}</p></div>
       <div class="card"><h2>${esc(me.name)}</h2><button class="btn" data-a="logout">${esc(t('log_out'))}</button></div>
     </section></div>`;
   $('#lang').value = prefs.lang;
@@ -310,7 +313,7 @@ function editCamera(c) {
     <div class="pair">${field('place', 'place', c?.place, 'place_note', 'list="places" maxlength="40"')}<datalist id="places">${places.map((p) => `<option value="${esc(p)}">`).join('')}</datalist>
     <label class="f">${esc(t('time_zone'))}<select name="tz">${zones.map((z) => `<option ${z === here ? 'selected' : ''}>${esc(z)}</option>`).join('')}</select></label></div>
     <div class="err" role="alert"></div><div class="ok" role="status"></div>
-    <div class="acts">${c ? `<button type="button" class="btn danger" data-a="remove" data-v="${c.id}" style="margin-right:auto">${esc(t('remove'))}</button>` : ''}
+    <div class="acts">${c ? `<button type="button" class="btn danger pushed" data-a="remove" data-v="${c.id}">${esc(t('remove'))}</button>` : ''}
     <button type="button" class="btn" data-a="test">${esc(t('test'))}</button><button type="button" class="btn" data-a="close">${esc(t('cancel'))}</button><button class="btn pri">${esc(t('save'))}</button></div></form>`);
 }
 
@@ -326,10 +329,14 @@ async function busy(form, button, work) {
   if (ok) ok.textContent = t('connecting');
   try {
     const text = await work(Object.fromEntries(new FormData(form)));
-    if (ok) ok.textContent = text || '';
+    if (ok) {
+      ok.textContent = text || '';
+      ok.scrollIntoView({ block: 'nearest' });
+    }
   } catch (e) {
     if (ok) ok.textContent = '';
     err.textContent = errorText(e);
+    err.scrollIntoView({ block: 'nearest' });
   } finally {
     button.removeAttribute('aria-busy');
     buttons.forEach((b) => (b.disabled = false));
