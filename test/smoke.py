@@ -353,8 +353,11 @@ def browser():
         shot("phone-recording-settings")
         page.goto(BASE + "/#recordings")
         page.click(".clip")
-        page.wait_for_function("() => document.querySelector('#big video')?.currentTime > 0.5", timeout=20_000)
-        shot("phone-recordings")
+        try:
+            page.wait_for_function("() => document.querySelector('#big video')?.currentTime > 0.5", timeout=20_000)
+        finally:
+            shot("phone-recordings")
+            print("seconds player", page.evaluate("() => { const v = document.querySelector('#big video'); return [v.src, v.currentTime, v.duration, v.paused, v.readyState, v.networkState, v.error?.message, document.querySelector('#gap').textContent, document.querySelector('.clip').dataset.v] }"))
         page.set_viewport_size({"width": 390, "height": 800})
         page.goto(BASE + "/#live")
         page.wait_for_selector(".grid")

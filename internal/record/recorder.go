@@ -182,6 +182,7 @@ type worker struct {
 type openClip struct {
 	file       *os.File
 	start, end time.Time
+	length     time.Duration
 	always     bool
 }
 
@@ -392,7 +393,7 @@ func (w *worker) add(head []byte, c chunk) {
 		if w.clip.always != always || !always && c.at.After(until) {
 			w.closeClip()
 		} else {
-			if c.end.Sub(w.clip.start) > time.Duration(w.r.settings().Minutes)*time.Minute {
+			if w.clip.length+c.length > time.Duration(w.r.settings().Minutes)*time.Minute {
 				w.closeClip()
 				w.openClip(head, c.at, always)
 			}
@@ -448,7 +449,7 @@ func (w *worker) openClip(head []byte, start time.Time, always bool) {
 		w.failed(err)
 		return
 	}
-	w.clip = &openClip{f, start, start, always}
+	w.clip = &openClip{file: f, start: start, end: start, always: always}
 	w.note(nil) // a power cut must not turn it into a clip full of movement
 	w.set(func() { w.recording, w.problem = true, "" })
 }
@@ -465,6 +466,7 @@ func (w *worker) write(c chunk) {
 		return
 	}
 	w.clip.end = c.end
+	w.clip.length += c.length
 	if _, err := w.clip.file.Write(c.data); err != nil {
 		w.failed(err)
 		w.closeClip()

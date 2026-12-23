@@ -191,9 +191,21 @@ function play(box, c, q) {
   return p;
 }
 
+// A video that is only removed from the page keeps its connection, and browsers
+// allow very few of them.
+function dropVideo() {
+  const video = $('#watch video');
+  if (!video) return;
+  rec.open = null;
+  video.pause();
+  video.removeAttribute('src');
+  video.load();
+}
+
 let watcher;
 function stopPlayers() {
   watcher?.disconnect();
+  dropVideo();
   players.forEach((p) => p.stop());
   players = [];
 }

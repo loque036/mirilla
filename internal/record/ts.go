@@ -28,6 +28,7 @@ var (
 type chunk struct {
 	data    []byte
 	at, end time.Time
+	length  time.Duration // by the camera's own clock
 }
 
 // split cuts a transport stream into chunks. head must come before the first
@@ -36,6 +37,7 @@ func split(r io.Reader, now func() time.Time, add func(head []byte, c chunk)) er
 	in := bufio.NewReaderSize(r, 64<<10)
 	var tables, program []byte
 	var cur chunk
+	var began time.Duration
 	var clock ptsClock
 	head := func() []byte { return slices.Concat(tables, program) }
 	defer func() {
@@ -44,6 +46,7 @@ func split(r io.Reader, now func() time.Time, add func(head []byte, c chunk)) er
 			if cur.end.Before(cur.at) {
 				cur.end = cur.at
 			}
+			cur.length = cur.end.Sub(cur.at)
 			add(head(), cur)
 		}
 	}()
@@ -72,8 +75,12 @@ func split(r io.Reader, now func() time.Time, add func(head []byte, c chunk)) er
 				}
 				if len(cur.data) > 0 {
 					cur.end = at
+					if cur.length = clock.last - began; cur.length < 0 {
+						cur.length = 0
+					}
 					add(head(), cur)
 				}
+				began = clock.last
 				cur = chunk{at: at, data: make([]byte, 0, max(len(cur.data)*9/8, 64<<10))}
 			}
 		}

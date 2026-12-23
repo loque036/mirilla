@@ -216,7 +216,7 @@ func TestClips(t *testing.T) {
 	at := func(s int) time.Time { return zero.Add(time.Duration(s) * time.Second) }
 	feed := func(from, to int) {
 		for s := from; s < to; s++ {
-			w.add([]byte{'H'}, chunk{data: []byte{byte(s)}, at: at(s), end: at(s + 1)})
+			w.add([]byte{'H'}, chunk{data: []byte{byte(s)}, at: at(s), end: at(s + 1), length: time.Second})
 		}
 	}
 	saved := func() map[int]string {
