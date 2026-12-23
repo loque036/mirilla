@@ -1,0 +1,70 @@
+// Mirilla is a small, simple viewer and recorder for home cameras.
+package main
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"sync"
+	"syscall"
+	"time"
+	_ "time/tzdata" // time zones, also where the system has none
+
+	"github.com/loque036/mirilla/internal/media"
+	"github.com/loque036/mirilla/internal/server"
+	"github.com/loque036/mirilla/internal/store"
+	"github.com/loque036/mirilla/web"
+)
+
+func main() {
+	if err := run(); err != nil {
+		slog.Error("mirilla stopped", "err", err)
+		os.Exit(1)
+	}
+}
+
+func run() error {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	dir := cmp.Or(os.Getenv("MIRILLA_DATA"), "data")
+	st, err := store.Open(dir)
+	if err != nil {
+		return err
+	}
+	g := media.NewGo2rtc(cmp.Or(os.Getenv("MIRILLA_GO2RTC"), "go2rtc"), dir, st.Cameras)
+	s := server.New(st, g, web.Files)
+
+	var wg sync.WaitGroup
+	wg.Go(func() { g.Run(ctx) })
+	wg.Go(func() { s.Watch(ctx) })
+
+	srv := &http.Server{
+		Addr:              cmp.Or(os.Getenv("MIRILLA_LISTEN"), ":8080"),
+		Handler:           s.Handler(),
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       2 * time.Minute,
+	}
+	go func() {
+		<-ctx.Done()
+		sctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		srv.Shutdown(sctx)
+	}()
+
+	slog.Info("mirilla is listening", "address", srv.Addr)
+	if st.NeedsSetup() {
+		slog.Warn("no user yet: open Mirilla and create one before others can reach it")
+	}
+	err = srv.ListenAndServe()
+	stop()
+	wg.Wait()
+	if errors.Is(err, http.ErrServerClosed) {
+		return nil
+	}
+	return err
+}

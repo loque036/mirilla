@@ -1,0 +1,488 @@
+// Package server is Mirilla's web server: the interface and its API.
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io/fs"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/http/httputil"
+	"net/url"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/loque036/mirilla/internal/media"
+	"github.com/loque036/mirilla/internal/store"
+)
+
+const cookieName = "mirilla_session"
+
+// Streams is the part of go2rtc the server needs.
+type Streams interface {
+	Apply(store.Camera) error
+	Remove(id string) error
+}
+
+type Server struct {
+	store   *store.Store
+	streams Streams
+	probe   func(ctx context.Context, address, user, pass string) (store.Info, error)
+	files   fs.FS
+	live    http.Handler
+	limit   limiter
+
+	mu     sync.Mutex
+	online map[string]bool
+}
+
+func New(st *store.Store, streams Streams, files fs.FS) *Server {
+	target := &url.URL{Scheme: "http", Host: media.APIAddr}
+	return &Server{
+		store: st, streams: streams, probe: media.Probe, files: files, online: map[string]bool{},
+		live: &httputil.ReverseProxy{
+			Rewrite:  func(p *httputil.ProxyRequest) { p.SetURL(target) },
+			ErrorLog: slog.NewLogLogger(slog.Default().Handler(), slog.LevelDebug),
+		},
+	}
+}
+
+func (s *Server) Handler() http.Handler {
+	m := http.NewServeMux()
+	m.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte("ok")) })
+	m.HandleFunc("GET /api/state", s.state)
+	m.HandleFunc("POST /api/setup", s.setup)
+	m.HandleFunc("POST /api/login", s.login)
+	m.HandleFunc("POST /api/logout", s.logout)
+	m.HandleFunc("PUT /api/prefs", s.user(s.prefs))
+	m.HandleFunc("GET /api/cameras", s.user(s.cameras))
+	m.HandleFunc("GET /api/live/{id}/{quality}", s.user(s.watch))
+	m.HandleFunc("POST /api/cameras", s.admin(s.saveCamera))
+	m.HandleFunc("PUT /api/cameras/{id}", s.admin(s.saveCamera))
+	m.HandleFunc("DELETE /api/cameras/{id}", s.admin(s.deleteCamera))
+	m.HandleFunc("POST /api/test", s.admin(s.test))
+	m.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) { fail(w, 404, "not_found") })
+	m.Handle("GET /", http.FileServerFS(s.files))
+
+	// Refuse changes asked for by other websites.
+	safe := http.NewCrossOriginProtection().Handler(m)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; frame-ancestors 'self'; base-uri 'none'; form-action 'self'")
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("Referrer-Policy", "same-origin")
+		h.Set("Cache-Control", "no-cache")
+		safe.ServeHTTP(w, r)
+	})
+}
+
+func reply(w http.ResponseWriter, code int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	json.NewEncoder(w).Encode(v)
+}
+
+func fail(w http.ResponseWriter, code int, msg string) {
+	reply(w, code, map[string]string{"error": msg})
+}
+
+func read(w http.ResponseWriter, r *http.Request, v any) bool {
+	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
+	if err := json.NewDecoder(r.Body).Decode(v); err != nil {
+		fail(w, 400, "bad_request")
+		return false
+	}
+	return true
+}
+
+func (s *Server) broken(w http.ResponseWriter, what string, err error) {
+	slog.Error(what, "err", err)
+	fail(w, 500, "server")
+}
+
+/* users */
+
+type userKey struct{}
+
+func (s *Server) current(r *http.Request) (store.User, bool) {
+	c, err := r.Cookie(cookieName)
+	if err != nil {
+		return store.User{}, false
+	}
+	return s.store.Session(c.Value)
+}
+
+func (s *Server) user(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		u, ok := s.current(r)
+		if !ok {
+			fail(w, 401, "login_needed")
+			return
+		}
+		next(w, r.WithContext(context.WithValue(r.Context(), userKey{}, u)))
+	}
+}
+
+func (s *Server) admin(next http.HandlerFunc) http.HandlerFunc {
+	return s.user(func(w http.ResponseWriter, r *http.Request) {
+		if u, _ := r.Context().Value(userKey{}).(store.User); !u.Admin {
+			fail(w, 403, "not_allowed")
+			return
+		}
+		next(w, r)
+	})
+}
+
+func (s *Server) state(w http.ResponseWriter, r *http.Request) {
+	out := map[string]any{"setup": s.store.NeedsSetup(), "now": time.Now().UnixMilli()}
+	if u, ok := s.current(r); ok {
+		out["user"] = map[string]any{"name": u.Name, "admin": u.Admin, "prefs": u.Prefs}
+	}
+	reply(w, 200, out)
+}
+
+type credentials struct{ Name, Password string }
+
+func (s *Server) setup(w http.ResponseWriter, r *http.Request) {
+	var c credentials
+	if !read(w, r, &c) {
+		return
+	}
+	c.Name = strings.TrimSpace(c.Name)
+	if c.Name == "" || len(c.Name) > 60 || len(c.Password) < 8 || len(c.Password) > 200 {
+		fail(w, 400, "weak_password")
+		return
+	}
+	if err := s.store.Setup(c.Name, c.Password); errors.Is(err, store.ErrSetupDone) {
+		fail(w, 409, "setup_done")
+		return
+	} else if err != nil {
+		s.broken(w, "setup", err)
+		return
+	}
+	s.startSession(w, r, c)
+}
+
+func (s *Server) login(w http.ResponseWriter, r *http.Request) {
+	var c credentials
+	if !read(w, r, &c) {
+		return
+	}
+	if len(c.Password) > 200 {
+		fail(w, 401, "wrong_login")
+		return
+	}
+	if !s.limit.allow() {
+		fail(w, 429, "too_many")
+		return
+	}
+	s.startSession(w, r, c)
+}
+
+func (s *Server) startSession(w http.ResponseWriter, r *http.Request, c credentials) {
+	token, ok, err := s.store.Login(c.Name, c.Password)
+	if err != nil {
+		s.broken(w, "login", err)
+		return
+	}
+	if !ok {
+		s.limit.failed()
+		fail(w, 401, "wrong_login")
+		return
+	}
+	setCookie(w, r, token, int(store.SessionLife.Seconds()))
+	reply(w, 200, map[string]bool{"ok": true})
+}
+
+func setCookie(w http.ResponseWriter, r *http.Request, value string, age int) {
+	http.SetCookie(w, &http.Cookie{
+		Name: cookieName, Value: value, Path: "/", MaxAge: age, HttpOnly: true, SameSite: http.SameSiteLaxMode,
+		Secure: r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https",
+	})
+}
+
+func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
+	if c, err := r.Cookie(cookieName); err == nil {
+		if err := s.store.Logout(c.Value); err != nil {
+			s.broken(w, "logout", err)
+			return
+		}
+	}
+	setCookie(w, r, "", -1)
+	reply(w, 200, map[string]bool{"ok": true})
+}
+
+func (s *Server) prefs(w http.ResponseWriter, r *http.Request) {
+	var p map[string]any
+	if !read(w, r, &p) {
+		return
+	}
+	b, _ := json.Marshal(p)
+	if len(b) > 4096 {
+		fail(w, 400, "bad_request")
+		return
+	}
+	u, _ := r.Context().Value(userKey{}).(store.User)
+	if err := s.store.SetPrefs(u.Name, b); err != nil {
+		s.broken(w, "prefs", err)
+		return
+	}
+	reply(w, 200, map[string]bool{"ok": true})
+}
+
+// limiter slows down password guessing: after 10 wrong tries, wait a minute.
+type limiter struct {
+	mu    sync.Mutex
+	wrong int
+	since time.Time
+}
+
+func (l *limiter) allow() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if time.Since(l.since) > time.Minute {
+		l.wrong = 0
+	}
+	return l.wrong < 10
+}
+
+func (l *limiter) failed() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.wrong++
+	l.since = time.Now()
+}
+
+/* cameras */
+
+type cameraView struct {
+	ID string `json:"id"`
+	Name string `json:"name"`
+	Place string `json:"place"`
+	TZ string `json:"tz"`
+	Online bool `json:"online"`
+	HasSub bool `json:"hasSub"`
+	Info store.Info `json:"info"`
+	Main string `json:"main,omitempty"`
+	Sub string `json:"sub,omitempty"`
+	User string `json:"user,omitempty"`
+	HasPassword bool `json:"hasPassword,omitempty"`
+}
+
+func (s *Server) view(c store.Camera, admin bool) cameraView {
+	s.mu.Lock()
+	on, known := s.online[c.ID]
+	s.mu.Unlock()
+	v := cameraView{ID: c.ID, Name: c.Name, Place: c.Place, TZ: c.TZ, Online: on || !known, HasSub: c.Sub != "", Info: c.Info}
+	if admin {
+		v.Main, v.Sub, v.User, v.HasPassword = c.Main, c.Sub, c.User, c.Pass != ""
+	}
+	return v
+}
+
+func (s *Server) cameras(w http.ResponseWriter, r *http.Request) {
+	u, _ := r.Context().Value(userKey{}).(store.User)
+	out := []cameraView{}
+	for _, c := range s.store.Cameras() {
+		out = append(out, s.view(c, u.Admin))
+	}
+	reply(w, 200, map[string]any{"now": time.Now().UnixMilli(), "cameras": out})
+}
+
+type cameraForm struct {
+	ID, Name, Place, TZ, Main, Sub, User, Password string
+}
+
+// camera turns a filled-in form into a camera. A login typed inside the address
+// is moved to its own place. A blank password keeps the saved one, but only for
+// the same host: a saved password is never sent anywhere new.
+func (s *Server) camera(f cameraForm) (store.Camera, error) {
+	c := store.Camera{ID: f.ID, Name: strings.TrimSpace(f.Name), Place: strings.TrimSpace(f.Place), TZ: f.TZ, User: f.User, Pass: f.Password}
+	main, user, pass, err := media.ParseAddress(f.Main)
+	if err != nil {
+		return c, err
+	}
+	c.Main = main
+	if user != "" {
+		c.User, c.Pass = user, pass
+	}
+	if strings.TrimSpace(f.Sub) != "" {
+		if c.Sub, _, _, err = media.ParseAddress(f.Sub); err != nil {
+			return c, err
+		}
+	}
+	if f.ID != "" {
+		old, ok := s.store.Camera(f.ID)
+		if !ok {
+			return c, store.ErrNotFound
+		}
+		if c.Pass == "" && old.Pass != "" && c.User == old.User {
+			host := media.Host(old.Main)
+			if media.Host(c.Main) != host || (c.Sub != "" && media.Host(c.Sub) != host && c.Sub != old.Sub) {
+				return c, errors.New("password_again")
+			}
+			c.Pass = old.Pass
+		}
+	}
+	return c, nil
+}
+
+func (s *Server) test(w http.ResponseWriter, r *http.Request) {
+	var f cameraForm
+	if !read(w, r, &f) {
+		return
+	}
+	c, err := s.camera(f)
+	if err != nil {
+		fail(w, 400, err.Error())
+		return
+	}
+	c, err = s.inspect(r.Context(), c)
+	if err != nil {
+		fail(w, 422, err.Error())
+		return
+	}
+	reply(w, 200, map[string]any{"main": c.Info, "sub": c.SubInf})
+}
+
+// inspect tests both streams at the same time.
+func (s *Server) inspect(ctx context.Context, c store.Camera) (store.Camera, error) {
+	var wg sync.WaitGroup
+	var subErr error
+	if c.Sub != "" {
+		wg.Go(func() { c.SubInf, subErr = s.probe(ctx, c.Sub, c.User, c.Pass) })
+	}
+	info, err := s.probe(ctx, c.Main, c.User, c.Pass)
+	wg.Wait()
+	c.Info = info
+	if err != nil {
+		return c, err
+	}
+	if subErr != nil {
+		return c, errors.New("sub_" + subErr.Error())
+	}
+	return c, nil
+}
+
+func (s *Server) saveCamera(w http.ResponseWriter, r *http.Request) {
+	var f cameraForm
+	if !read(w, r, &f) {
+		return
+	}
+	f.ID = r.PathValue("id")
+	c, err := s.camera(f)
+	if err != nil {
+		code := 400
+		if errors.Is(err, store.ErrNotFound) {
+			code = 404
+		}
+		fail(w, code, err.Error())
+		return
+	}
+	if c.Name == "" || len(c.Name) > 80 || len(c.Place) > 80 {
+		fail(w, 400, "bad_name")
+		return
+	}
+	if _, err := time.LoadLocation(c.TZ); err != nil || c.TZ == "" {
+		fail(w, 400, "bad_time_zone")
+		return
+	}
+
+	old, exists := s.store.Camera(f.ID)
+	same := exists && old.Main == c.Main && old.Sub == c.Sub && old.User == c.User && old.Pass == c.Pass
+	if same {
+		c.Info, c.SubInf = old.Info, old.SubInf
+	} else if c, err = s.inspect(r.Context(), c); err != nil {
+		fail(w, 422, err.Error())
+		return
+	}
+	if c, err = s.store.SaveCamera(c); err != nil {
+		s.broken(w, "save camera", err)
+		return
+	}
+	if !same {
+		if err := s.streams.Apply(c); err != nil {
+			s.broken(w, "apply camera", err)
+			return
+		}
+	}
+	reply(w, 200, s.view(c, true))
+}
+
+func (s *Server) deleteCamera(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if err := s.store.DeleteCamera(id); errors.Is(err, store.ErrNotFound) {
+		fail(w, 404, "not_found")
+		return
+	} else if err != nil {
+		s.broken(w, "delete camera", err)
+		return
+	}
+	if err := s.streams.Remove(id); err != nil {
+		slog.Warn("remove stream", "err", err)
+	}
+	reply(w, 200, map[string]bool{"ok": true})
+}
+
+// watch hands a viewer's connection to go2rtc. The stream name comes from the
+// saved camera, never from the browser.
+func (s *Server) watch(w http.ResponseWriter, r *http.Request) {
+	c, ok := s.store.Camera(r.PathValue("id"))
+	if !ok {
+		fail(w, 404, "not_found")
+		return
+	}
+	if o := r.Header.Get("Origin"); o != "" {
+		if u, err := url.Parse(o); err != nil || u.Host != r.Host {
+			fail(w, 403, "not_allowed")
+			return
+		}
+	}
+	sub := r.PathValue("quality") == "sub" && c.Sub != ""
+	out := r.Clone(r.Context())
+	out.URL = &url.URL{Path: "/api/ws", RawQuery: url.Values{"src": {media.StreamName(c.ID, sub)}}.Encode()}
+	out.Header.Del("Cookie")
+	out.Header.Del("Origin")
+	s.live.ServeHTTP(w, out)
+}
+
+// Watch keeps track of which cameras answer. It only opens and closes a
+// connection, so cameras nobody is watching don't have to send video.
+func (s *Server) Watch(ctx context.Context) {
+	for {
+		var wg sync.WaitGroup
+		for _, c := range s.store.Cameras() {
+			wg.Go(func() {
+				ok := answers(ctx, media.Host(c.Main)) || answers(ctx, media.Host(c.Main))
+				if ctx.Err() != nil {
+					return
+				}
+				s.mu.Lock()
+				defer s.mu.Unlock()
+				if was, known := s.online[c.ID]; ok != was || !known {
+					slog.Info("camera", "name", c.Name, "online", ok)
+				}
+				s.online[c.ID] = ok
+			})
+		}
+		wg.Wait()
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(20 * time.Second):
+		}
+	}
+}
+
+func answers(ctx context.Context, host string) bool {
+	d := net.Dialer{Timeout: 4 * time.Second}
+	c, err := d.DialContext(ctx, "tcp", host)
+	if err != nil {
+		return false
+	}
+	c.Close()
+	return true
+}

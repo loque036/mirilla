@@ -1,0 +1,4 @@
+/data/
+/mirilla
+*.exe
+__pycache__/
