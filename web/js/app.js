@@ -1,3 +1,4 @@
+import { Mic } from './mic.js';
 import { Player } from './player.js';
 import { LANGUAGES, has, setLanguage, t } from './i18n.js';
 
@@ -28,6 +29,7 @@ const ICONS = {
   prevClip: icon('<path d="M18 6l-9 6 9 6zM6 6v12"/>'),
   nextClip: icon('<path d="M6 6l9 6-9 6zM18 6v12"/>'),
   bell: icon('<path d="M6 16.500V11a6 6 0 0112 0v5.500l1.500 1.500h-15zM10 21h4"/>'),
+  mic: icon('<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.500 11.500a6.500 6.500 0 0013 0M12 18v3"/>'),
   plus: icon('<path d="M12 5v14M5 12h14"/>'),
 };
 
@@ -171,7 +173,8 @@ function showRing(e) {
   box.id = 'ring';
   box.setAttribute('role', 'alert');
   box.innerHTML = `${ICONS.bell}<span><b>${esc(t('ring_title'))}</b><small>${esc(e.name)}</small></span>
-    <button class="btn" data-a="endRing">${esc(t('close'))}</button><button class="btn pri" data-a="answer" data-v="${esc(e.camera)}">${esc(t('ring_look'))}</button>`;
+    <button class="btn" data-a="endRing">${esc(t('close'))}</button><button class="btn pri" data-a="answer" data-v="${esc(e.camera)}">${esc(t('ring_look'))}</button>
+    ${cameras.find((c) => c.id === e.camera)?.talk ? `<button class="btn pri" data-a="answerTalk" data-v="${esc(e.camera)}">${ICONS.mic}${esc(t('talk'))}</button>` : ''}`;
   (document.fullscreenElement || $('#app')).append(box);
   chime();
   ringTimer = setTimeout(endRing, 45_000);
@@ -198,6 +201,36 @@ function chime() {
     o.start(from);
     o.stop(from + 1.2);
   });
+}
+
+/* talking to a visitor */
+
+let call = null; // camera, state and mic
+function startTalk(id) {
+  call?.mic.stop();
+  const mine = { camera: id, state: 'connecting' };
+  call = mine;
+  mine.mic = new Mic('/api/talk/' + id, (state, error) => {
+    mine.state = state;
+    if (state === 'off' && call === mine) call = null;
+    if (error) toast(errorText(new Error(error)));
+    else if (state === 'on') toast(t('talk_on'));
+    showTalk();
+  });
+  // To hear the answer.
+  const b = $('.tool [data-a=sound]');
+  if (!sound && b && !b.disabled) b.click();
+  sound = true;
+}
+function showTalk() {
+  const b = $('#talk');
+  if (!b) return;
+  const state = call?.camera === b.dataset.v ? call.state : 'off';
+  b.dataset.state = state;
+  b.setAttribute('aria-pressed', state !== 'off');
+  const text = t({ off: 'talk', connecting: 'talk_wait', on: 'talk_stop' }[state]);
+  b.setAttribute('aria-label', text);
+  b.innerHTML = `${ICONS.mic}<span class="txt">${esc(text)}</span>`;
 }
 
 const formats = {};
@@ -376,6 +409,7 @@ function route() {
 function draw() {
   stopPlayers();
   clearInterval(meters);
+  if (call && (!me || route().camera?.id !== call.camera)) call.mic.stop();
   if (!me) return;
   const { view, camera, setup } = route();
   $('#nav').hidden = false;
@@ -430,7 +464,7 @@ function drawCamera(c) {
   main.innerHTML = `<div class="head"><button class="btn ic" data-a="go" data-v="live" aria-label="${esc(t('back'))}">${ICONS.back}</button><h1>${esc(c.name)}</h1>
     <div class="end">${me.recordings ? `<button class="btn ic" data-a="past" data-v="${c.id}" aria-label="${esc(t('recordings'))}">${ICONS.recordings}</button>` : ''}${c.hasSub ? segment('quality', q, [['main', t('full_quality')], ['sub', t('data_saver')]], t('quality')) : ''}</div></div>
     <div class="pic big fit-${c.fit}" id="big">${picture(c)}${leave()}</div>
-    <div class="tool">
+    <div class="tool">${c.talk ? `<button class="btn" id="talk" data-a="talk" data-v="${c.id}"></button>` : ''}
       <button class="btn" data-a="sound" ${i.audio ? '' : 'disabled'} aria-pressed="${sound}" aria-label="${esc(t('sound'))}">${sound && i.audio ? ICONS.sound : ICONS.mute}<span class="txt">${esc(t(!i.audio ? 'no_sound' : sound ? 'sound_on' : 'sound_off'))}</span></button>
       <button class="btn" data-a="photo" aria-label="${esc(t('save_picture'))}">${ICONS.photo}<span class="txt">${esc(t('save_picture'))}</span></button>
       <button class="btn" data-a="full" aria-label="${esc(t('full_screen'))}">${ICONS.full}<span class="txt">${esc(t('full_screen'))}</span></button>
@@ -440,6 +474,7 @@ function drawCamera(c) {
   frame($('#big'), c, c.fit === 'whole' ? ownShape(c) : shapeOf(c));
   play($('#big'), c, q);
   $('#big video').muted = !(sound && i.audio);
+  showTalk();
 }
 
 /* recordings */
@@ -1296,6 +1331,7 @@ function editCamera(c) {
     ${field('main', 'address', c?.main, 'address_note', 'required placeholder="rtsp://192.168.1.20/stream1" autocapitalize="none" spellcheck="false"')}
     ${field('sub', 'low_address', c?.sub, 'low_address_note', 'placeholder="rtsp://192.168.1.20/stream2" autocapitalize="none" spellcheck="false"')}
     ${field('doorbell', 'doorbell', c?.doorbell, 'doorbell_note', 'placeholder="192.168.1.20" inputmode="decimal"')}
+    <label class="f" id="talkPassword">${esc(t('talk_password'))}<input type="password" name="talkPassword" autocomplete="new-password" placeholder="${c?.talk ? '••••••••' : ''}"><small>${esc(t(c?.talk ? 'password_kept' : 'talk_password_note'))}</small></label>
     <div class="pair">${field('user', 'camera_user', c?.user, '', 'autocapitalize="none" spellcheck="false"')}
     <label class="f">${esc(t('password'))}<input type="password" name="password" autocomplete="new-password" placeholder="${c?.hasPassword ? '••••••••' : ''}">${c?.hasPassword ? `<small>${esc(t('password_kept'))}</small>` : ''}</label></div>
     <div class="pair"><label class="f">${esc(t('place'))}<select name="placeId"><option value="">${esc(t('no_place'))}</option>${places.map((p) => `<option value="${p.id}" ${p.id === c?.placeId ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}<option value="new">${esc(t('new_place'))}</option></select><small id="placeTime"></small></label>
@@ -1308,7 +1344,14 @@ function editCamera(c) {
     <button type="button" class="btn" data-a="test">${esc(t('test'))}</button><button type="button" class="btn" data-a="close">${esc(t('cancel'))}</button><button class="btn pri">${esc(t('save'))}</button></div></form>`);
   placeChosen();
   shapeChosen();
+  doorbellTyped();
 }
+function doorbellTyped() {
+  $('#talkPassword').hidden = !$('#camera [name=doorbell]').value.trim();
+}
+document.addEventListener('input', (e) => {
+  if (e.target.name === 'doorbell') doorbellTyped();
+});
 
 async function busy(form, button, work) {
   const err = $('.err', form);
@@ -1459,6 +1502,11 @@ const actions = {
     if (!$('#dlg').hidden) closeDialog();
     location.hash = 'camera/' + v;
   },
+  answerTalk: (v) => {
+    startTalk(v); // first, while the browser still counts this as a tap
+    return actions.answer(v);
+  },
+  talk: (v) => (call ? call.mic.stop() : startTalk(v)),
   grip: () => {
     if (!dragged) toast(t('move_hint'));
     dragged = false;

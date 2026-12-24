@@ -15,7 +15,7 @@ A small, simple viewer and recorder for home cameras. *Mirilla* is Spanish for t
 1. **Live view:** camera grid, single camera, sound, clock, login, places with their own time, users *(done)*
 2. **Recording:** on movement or all the time, MP4 files with sound, automatic clean-up *(new)*
 3. **Playback:** a timeline per day with previews, downloads of a movement or a whole file, with the clock drawn in if you like *(new)*
-4. **Doorbells:** ring notifications and talking to the visitor, starting with TP-Link Tapo
+4. **Doorbells:** ring notifications and talking to the visitor, for TP-Link Tapo *(new)*
 5. **Android app**
 
 English, Spanish and Bulgarian are included. Object and face recognition are not planned.
@@ -55,6 +55,14 @@ mirilla forward 192.168.1.10:20006
 ```
 
 and publish that port for the main one with `ports: ["20006:20005/udp"]`. TP-Link doesn't document any of this, so an update of the doorbell can end it. Only open the port inside your home network: anybody who reaches it can make the doorbell ring.
+
+### Talking to visitors
+
+Enter the password of your Tapo account in the camera's settings too. The camera's page and the message about a ring then have a **Talk** button. Everybody who may see the camera can use it, one at a time.
+
+- Browsers only allow the microphone on `https://` pages, so put Mirilla behind an HTTPS reverse proxy.
+- Mirilla logs in to the doorbell on TCP port 8800, inside your network. It doesn't save the password, only the SHA-256 hash of it that the doorbell asks for. Treat your settings file as secret all the same: the hash is enough to log in to your Tapo devices at home.
+- The Tapo app may have to allow this first, under Third-Party Compatibility.
 
 ## Your data
 

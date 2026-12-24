@@ -1,5 +1,5 @@
 """Runs the real image against a pretend camera and checks that video arrives."""
-import http.cookiejar, json, os, socket, subprocess, sys, time, urllib.error, urllib.request
+import hashlib, http.cookiejar, json, os, re, socket, subprocess, sys, threading, time, urllib.error, urllib.request
 from playwright.sync_api import sync_playwright
 from websockets.sync.client import connect
 
@@ -49,12 +49,56 @@ def frames(cam, quality):
         return kind, size
 
 
+class Doorbell:
+    """Pretends to be a Tapo doorbell: checks the login and keeps the sound."""
+
+    def __init__(self):
+        self.address = sh("docker", "network", "inspect", "smoke", "-f", "{{(index .IPAM.Config 0).Gateway}}").strip()
+        self.sound, self.open = b"", 0
+        server = socket.create_server(("0.0.0.0", 8800))
+        threading.Thread(target=lambda: [threading.Thread(target=self.serve, args=(server.accept()[0],), daemon=True).start() for _ in iter(int, 1)], daemon=True).start()
+
+    def serve(self, c):
+        f = c.makefile("rb")
+
+        def heads():
+            h = {}
+            while (line := f.readline().decode().strip()):
+                k, _, v = line.partition(":")
+                h[k.lower()] = v.strip()
+            return h
+        md5 = lambda *p: hashlib.md5(":".join(p).encode()).hexdigest()
+        f.readline(), heads()
+        c.sendall(b'HTTP/1.0 401 Unauthorized\r\nWWW-Authenticate: Digest realm="R",encrypt_type="3",qop="auth",nonce="N"\r\n\r\n')
+        f.readline()
+        a = dict(re.findall(r'(\w+)="([^"]*)"', heads().get("authorization", "")))
+        secret = hashlib.sha256(b"tapo password").hexdigest().upper()
+        if a.get("response") != md5(md5("admin", "R", secret), "N", "00000001", a.get("cnonce", ""), "auth", md5("POST", "/stream")):
+            return c.sendall(b"HTTP/1.0 401 Unauthorized\r\n\r\n"), c.close()
+        c.sendall(b"HTTP/1.0 200 OK\r\n\r\n")
+        self.open += 1
+        while (line := f.readline()):
+            if not line.startswith(b"--"):
+                continue
+            h = heads()
+            b = f.read(int(h["content-length"]))
+            if "json" in h["content-type"]:
+                r = b'{"params":{"error_code":0,"session_id":"7"}}'
+                c.sendall(b"----device-stream-boundary--\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s\r\n" % (len(r), r))
+                continue
+            for p in (b[i:i + 188] for i in range(0, len(b), 188)):
+                if (p[1] & 31) << 8 | p[2] == 0x100:
+                    data = p[5 + p[4]:] if p[3] & 32 else p[4:]
+                    self.sound += data[14:] if p[1] & 64 else data
+        self.open -= 1
+
+
 def browser():
     """Uses the real page in Chrome: log in, add a camera, watch, lose the camera, get it back."""
     os.makedirs("shots", exist_ok=True)
     playing = "() => { const v = [...document.querySelectorAll('.pic')]; return v.length && v.every(x => x.dataset.state === 'playing' && x.querySelector('video').videoWidth) }"
     with sync_playwright() as p:
-        chrome = p.chromium.launch(channel="chrome")
+        chrome = p.chromium.launch(channel="chrome", args=["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"])
         page = chrome.new_page(viewport={"width": 1280, "height": 800}, locale="en-GB")
         problems = []
         page.on("pageerror", lambda e: problems.append(str(e)))
@@ -123,7 +167,13 @@ def browser():
         page.fill("#camera [name=doorbell]", "front door")
         page.click("#camera .pri")
         page.wait_for_function("() => document.querySelector('#camera .err').textContent.includes('192.168')")
-        page.fill("#camera [name=doorbell]", "192.0.2.7")
+        door = Doorbell()
+        page.fill("#camera [name=doorbell]", door.address)
+        page.fill("#camera [name=talkPassword]", "wrong")
+        page.click("#camera .pri")
+        page.wait_for_function("() => document.querySelector('#camera .err').textContent.includes('Tapo account')")
+        page.fill("#camera [name=talkPassword]", "tapo password")
+        page.locator("#talkPassword").scroll_into_view_if_needed()
         shot("doorbell-form")
         page.click("#camera .pri")
         page.wait_for_selector("#dlg", state="hidden")
@@ -133,7 +183,7 @@ def browser():
             bell.sendto(b"mirilla ring 192.0.2.8", ("127.0.0.1", 20005))
             time.sleep(1)
             assert not page.locator("#ring").count(), "somebody else's doorbell"
-            bell.sendto(b"mirilla ring 192.0.2.7", ("127.0.0.1", 20005))
+            bell.sendto(b"mirilla ring " + door.address.encode(), ("127.0.0.1", 20005))
         page.wait_for_selector("#ring")
         assert "Garden" in page.inner_text("#ring"), page.inner_text("#ring")
         time.sleep(1)
@@ -141,10 +191,36 @@ def browser():
         page.set_viewport_size({"width": 390, "height": 800})
         shot("phone-ring")
         page.set_viewport_size({"width": 1280, "height": 800})
-        page.click("#ring .pri")
+        page.click("#ring [data-a=answer]")
         page.wait_for_selector("#big")
         assert "Garden" in page.inner_text(".head") and not page.locator("#ring").count()
         page.click(".head [data-a=go]")
+        page.wait_for_function(playing, timeout=30_000)
+        # Again, and this time somebody answers. The pretend microphone beeps.
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as bell:
+            bell.sendto(b"mirilla ring " + door.address.encode(), ("127.0.0.1", 20005))
+        page.click("#ring [data-a=answerTalk]")
+        page.wait_for_selector("#talk[data-state=on]", timeout=15_000)
+        assert not page.evaluate("() => document.querySelector('#big video').muted"), "can't hear the visitor"
+        time.sleep(4)
+        shot("talking")
+        loud = sum(b not in (0x55, 0xD5, 0x54, 0xD4) for b in door.sound)
+        assert door.open == 1 and 28_000 < len(door.sound) < 60_000 and loud > 500, (door.open, len(door.sound), loud)
+        page.set_viewport_size({"width": 390, "height": 800})
+        shot("phone-talking")
+        page.click("#talk")
+        page.wait_for_selector("#talk[data-state=off]")
+        page.set_viewport_size({"width": 1280, "height": 800})
+        page.click("#talk")
+        page.wait_for_selector("#talk[data-state=on]", timeout=15_000)
+        page.click("[data-a=sound]")
+        page.click(".head [data-a=go]")  # leaving hangs up
+        for _ in range(50):
+            if not door.open:
+                break
+            time.sleep(0.1)
+        assert not door.open, "still talking"
+        print("setup talking works, bytes heard:", len(door.sound), "loud:", loud)
         page.wait_for_function(playing, timeout=30_000)
         print("the doorbell rang")
 

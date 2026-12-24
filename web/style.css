@@ -193,3 +193,4 @@ progress{appearance:none;display:block;width:100%;height:12px;border:0;border-ra
 .brushes{flex-wrap:wrap;gap:8px}.masked{margin-top:12px}#maskNote{margin:10px 0 0}
 #ring{position:absolute;top:18px;left:50%;transform:translateX(-50%);z-index:11;display:flex;flex-wrap:wrap;align-items:center;gap:10px;background:var(--card);color:var(--ink);padding:14px 14px 14px 22px;border-radius:32px;box-shadow:0 12px 40px #0007;width:max-content;max-width:calc(100% - 24px);animation:ring .6s var(--sp)}#ring>span{margin-right:14px;flex:1}#ring b,#ring small{display:block}#ring b{font-size:18px}#ring small{color:var(--soft)}#ring>.i{color:var(--blue)}
 @keyframes ring{from{transform:translate(-50%,-120%)}}
+#talk{background:var(--blue);color:var(--onblue)}#talk[data-state=connecting]{opacity:.7}#talk[data-state=on]{background:#ba1a1a;color:#fff}

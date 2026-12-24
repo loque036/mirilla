@@ -19,6 +19,7 @@ import (
 	"github.com/loque036/mirilla/internal/media"
 	"github.com/loque036/mirilla/internal/record"
 	"github.com/loque036/mirilla/internal/store"
+	"github.com/loque036/mirilla/internal/talk"
 )
 
 const cookieName = "mirilla_session"
@@ -44,6 +45,8 @@ type Server struct {
 	// rings is the last ring of each doorbell, listeners everybody to tell.
 	rings     map[string]event
 	listeners map[chan event]bool
+	// talking holds the doorbells somebody is talking through.
+	talking map[string]bool
 }
 
 // viewer is somebody watching live.
@@ -55,7 +58,7 @@ type viewer struct {
 func New(st *store.Store, streams Streams, rec *record.Recorder, files fs.FS) *Server {
 	target := &url.URL{Scheme: "http", Host: media.APIAddr}
 	return &Server{
-		store: st, streams: streams, rec: rec, probe: media.Probe, files: files, online: map[string]bool{}, viewers: map[*viewer]bool{},
+		store: st, streams: streams, rec: rec, probe: media.Probe, files: files, online: map[string]bool{}, viewers: map[*viewer]bool{}, talking: map[string]bool{},
 		rings: map[string]event{}, listeners: map[chan event]bool{},
 		live: &httputil.ReverseProxy{
 			Rewrite:  func(p *httputil.ProxyRequest) { p.SetURL(target) },
@@ -79,6 +82,7 @@ func (s *Server) Handler() http.Handler {
 	m.HandleFunc("GET /api/events", s.user(s.events))
 	m.HandleFunc("GET /api/cameras", s.user(s.cameras))
 	m.HandleFunc("GET /api/live/{id}/{quality}", s.user(s.watch))
+	m.HandleFunc("GET /api/talk/{id}", s.user(s.talk))
 	m.HandleFunc("POST /api/cameras", s.admin(s.saveCamera))
 	m.HandleFunc("PUT /api/cameras/{id}", s.admin(s.saveCamera))
 	m.HandleFunc("DELETE /api/cameras/{id}", s.admin(s.deleteCamera))
@@ -429,13 +433,15 @@ type cameraView struct {
 	Mask store.Mask `json:"mask,omitempty"`
 	// Doorbell is the address the doorbell rings from.
 	Doorbell string `json:"doorbell,omitempty"`
+	// Talk means that visitors can be talked to.
+	Talk bool `json:"talk"`
 }
 
 func (s *Server) view(c store.Camera, admin bool) cameraView {
 	s.mu.Lock()
 	on, known := s.online[c.ID]
 	s.mu.Unlock()
-	v := cameraView{ID: c.ID, Name: c.Name, PlaceID: c.PlaceID, TZ: c.TZ, Online: on || !known, HasSub: c.Sub != "", Info: c.Info, Shape: c.Shape, Fit: c.Fit, Record: c.Record, Always: c.Always, Moving: s.rec.Status()[c.ID].Moving}
+	v := cameraView{ID: c.ID, Name: c.Name, PlaceID: c.PlaceID, TZ: c.TZ, Online: on || !known, HasSub: c.Sub != "", Info: c.Info, Shape: c.Shape, Fit: c.Fit, Record: c.Record, Always: c.Always, Moving: s.rec.Status()[c.ID].Moving, Talk: c.CanTalk()}
 	if admin {
 		v.Sensitivity, v.Mask, v.Doorbell = c.Sensitivity, c.Mask, c.Doorbell
 		v.Main, v.Sub, v.User, v.HasPassword = c.Main, c.Sub, c.User, c.Pass != ""
@@ -474,6 +480,8 @@ type cameraForm struct {
 	NewPlace   string
 	Shape, Fit string
 	Doorbell   string
+	// TalkPassword is the password of the Tapo account. Blank keeps the old one.
+	TalkPassword string
 }
 
 // camera turns a filled-in form into a camera. A login typed inside the address
@@ -481,6 +489,9 @@ type cameraForm struct {
 // the same host: a saved password is never sent anywhere new.
 func (s *Server) camera(f cameraForm) (store.Camera, error) {
 	c := store.Camera{ID: f.ID, Name: strings.TrimSpace(f.Name), PlaceID: f.PlaceID, TZ: f.TZ, User: f.User, Pass: f.Password, Shape: f.Shape, Fit: f.Fit, Doorbell: strings.TrimSpace(f.Doorbell)}
+	if f.TalkPassword != "" {
+		c.Talk = talk.Secret(f.TalkPassword)
+	}
 	main, user, pass, err := media.ParseAddress(f.Main)
 	if err != nil {
 		return c, err
@@ -505,6 +516,12 @@ func (s *Server) camera(f cameraForm) (store.Camera, error) {
 				return c, errors.New("password_again")
 			}
 			c.Pass = old.Pass
+		}
+		if c.Talk == "" && old.Talk != "" && c.Doorbell != "" {
+			if c.Doorbell != old.Doorbell {
+				return c, errors.New("talk_password_again")
+			}
+			c.Talk = old.Talk
 		}
 	}
 	return c, nil
@@ -566,7 +583,7 @@ func (s *Server) saveCamera(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "bad_name")
 		return
 	}
-	if !goodDoorbell(c) {
+	if !goodDoorbell(c) || (c.Talk != "" && c.Doorbell == "") {
 		fail(w, 400, "bad_doorbell")
 		return
 	}
@@ -605,6 +622,12 @@ func (s *Server) saveCamera(w http.ResponseWriter, r *http.Request) {
 	} else if c, err = s.inspect(r.Context(), c); err != nil {
 		fail(w, 422, err.Error())
 		return
+	}
+	if c.Talk != "" && c.Talk != old.Talk {
+		if err := talk.Check(r.Context(), c.Doorbell, c.Talk); err != nil {
+			fail(w, 422, err.Error())
+			return
+		}
 	}
 	// Only now, so that a camera that fails its test doesn't leave a place behind.
 	if newPlace.Name != "" {
@@ -746,31 +769,42 @@ func (s *Server) recheck() {
 	}
 }
 
-// watch hands a viewer's connection to go2rtc. The stream name comes from the
-// saved camera, never from the browser.
-func (s *Server) watch(w http.ResponseWriter, r *http.Request) {
+// enter lets somebody in to a camera, or answers why not. The context ends when
+// they may no longer be there. Call done in either case.
+func (s *Server) enter(w http.ResponseWriter, r *http.Request) (c store.Camera, ctx context.Context, done func(), ok bool) {
 	// Listed first and checked after, so that no change can slip in between.
 	ctx, stop := context.WithCancel(r.Context())
-	defer stop()
 	v := &viewer{token: token(r), camera: r.PathValue("id"), stop: stop}
 	s.mu.Lock()
 	s.viewers[v] = true
 	s.mu.Unlock()
-	defer func() {
+	done = func() {
+		stop()
 		s.mu.Lock()
 		delete(s.viewers, v)
 		s.mu.Unlock()
-	}()
-	c, ok := s.store.Camera(v.camera)
-	if !ok || !s.mayWatch(v.token, v.camera) {
+	}
+	c, known := s.store.Camera(v.camera)
+	if !known || !s.mayWatch(v.token, v.camera) {
 		fail(w, 404, "not_found")
-		return
+		return c, ctx, done, false
 	}
 	if o := r.Header.Get("Origin"); o != "" {
 		if u, err := url.Parse(o); err != nil || u.Host != r.Host {
 			fail(w, 403, "not_allowed")
-			return
+			return c, ctx, done, false
 		}
+	}
+	return c, ctx, done, true
+}
+
+// watch hands a viewer's connection to go2rtc. The stream name comes from the
+// saved camera, never from the browser.
+func (s *Server) watch(w http.ResponseWriter, r *http.Request) {
+	c, ctx, done, ok := s.enter(w, r)
+	defer done()
+	if !ok {
+		return
 	}
 	sub := r.PathValue("quality") == "sub" && c.Sub != ""
 	out := r.Clone(ctx)

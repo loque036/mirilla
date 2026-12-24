@@ -61,7 +61,12 @@ type Camera struct {
 	Mask Mask `json:"mask,omitempty"`
 	// Doorbell is the address a Tapo doorbell rings from. Empty for other cameras.
 	Doorbell string `json:"doorbell,omitempty"`
+	// Talk is what the doorbell knows of the Tapo password, see talk.Secret.
+	Talk string `json:"talk,omitempty"`
 }
+
+// CanTalk tells whether there is a speaker to talk through.
+func (c Camera) CanTalk() bool { return c.Doorbell != "" && c.Talk != "" }
 
 // Mask divides a picture into MaskColumns by MaskRows cells and holds one bit
 // for each, row by row, as hexadecimal text. Empty means that everything counts.
