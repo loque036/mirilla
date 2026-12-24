@@ -121,7 +121,7 @@ input[type=password]{height:52px;border:0;background-color:var(--fill);border-ra
 .cam .dot{width:14px;height:14px;border-radius:50%;background:#2e9e5b;justify-self:center}.cam .dot.no{background:var(--mo)}
 .cam{grid-template-columns:28px minmax(0,1fr) auto;min-height:72px;padding:12px 18px}
 button[aria-busy=true]{opacity:.6;pointer-events:none}
-@container (max-width:620px){.big{position:static}.pair{grid-template-columns:1fr}.s-cams>section:last-child,.s-gen>section:first-child{display:none}}
+@container (max-width:620px){.pair{grid-template-columns:1fr}.s-cams>section:last-child,.s-gen>section:first-child{display:none}}
 .cam{display:grid;align-items:center;gap:12px;width:100%;text-align:left;font-weight:400;background:var(--card);border-radius:10px}
 .cam:first-child{border-start-start-radius:28px;border-start-end-radius:28px}.cam:last-child{border-end-start-radius:28px;border-end-end-radius:28px}
 .cam:disabled{opacity:1}

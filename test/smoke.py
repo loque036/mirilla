@@ -521,6 +521,21 @@ def browser():
         page.wait_for_function(playing, timeout=30_000)
         assert "2 от 2" in page.inner_text("#count"), page.inner_text("#count")
         shot("phone-grid")
+        # One camera: the video stays in its frame, and every button can be reached.
+        page.click(".grid .pic >> nth=0")
+        page.wait_for_selector("#big")
+        page.wait_for_function(playing, timeout=30_000)
+        shot("phone-camera")
+        frame, video = page.locator("#big").bounding_box(), page.locator("#big video").bounding_box()
+        assert all(abs(frame[k] - video[k]) < 1.5 for k in frame) and frame["height"] < 400, (frame, video)
+        first = page.inner_text(".head h1")
+        page.click(".tool [data-a=step] >> nth=1", timeout=5000)
+        page.wait_for_function("n => document.querySelector('.head h1').textContent !== n", arg=first)
+        page.click(".tool [data-a=full]", timeout=5000)
+        page.click("#big .leave", timeout=5000)
+        page.wait_for_function("() => !document.fullscreenElement")
+        page.click(".head [data-a=go] >> nth=0", timeout=5000)
+        page.wait_for_selector(".grid")
         assert not problems, problems
         chrome.close()
 
