@@ -44,6 +44,18 @@ Open **Recordings**, then the settings button, and choose for each camera: off, 
 - They are saved in `/data/recordings` as, for example, `front_door/2026-12-23/front_door-20261223_233506.mp4`. The time in the name is the camera's own; the folder's date is the server's, so set the `TZ` variable to your time zone (UTC otherwise). You can copy the files anywhere, but don't rename or move them. The small pictures for the list are in the hidden folder `.pictures`.
 - To use another disk, mount it in the container and set `MIRILLA_RECORDINGS` to its path. The files belong to user 1000.
 
+## Doorbells
+
+Mirilla can tell you when somebody presses a Tapo doorbell (tried with a D235). Enter the doorbell's own address in the camera's settings. Everybody who has Mirilla open and may see that camera gets a message with a sound, and the press counts as movement.
+
+The doorbell announces a press to its own network, on UDP port 20005. Broadcasts like that don't reach a container with its own network, or another VLAN. Run a second copy of Mirilla where they do arrive, for example with `network_mode: host`, that passes them on:
+
+```sh
+mirilla forward 192.168.1.10:20006
+```
+
+and publish that port for the main one with `ports: ["20006:20005/udp"]`. TP-Link doesn't document any of this, so an update of the doorbell can end it. Only open the port inside your home network: anybody who reaches it can make the doorbell ring.
+
 ## Your data
 
 Everything is stored in the `/data` volume, including camera passwords, which must be readable by Mirilla to connect. Keep that volume and its backups private.

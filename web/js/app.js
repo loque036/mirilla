@@ -27,6 +27,7 @@ const ICONS = {
   pause: icon('<path d="M8.500 6v12M15.500 6v12" stroke-width="4"/>'),
   prevClip: icon('<path d="M18 6l-9 6 9 6zM6 6v12"/>'),
   nextClip: icon('<path d="M6 6l9 6-9 6zM18 6v12"/>'),
+  bell: icon('<path d="M6 16.500V11a6 6 0 0112 0v5.500l1.500 1.500h-15zM10 21h4"/>'),
   plus: icon('<path d="M12 5v14M5 12h14"/>'),
 };
 
@@ -141,6 +142,62 @@ function closeDialog() {
   $('#dlg').innerHTML = '';
   $('#shell').inert = false;
   if (focusAfter?.isConnected) focusAfter.focus();
+}
+
+/* what happens while Mirilla is open */
+
+let feed;
+function hear() {
+  feed?.close();
+  feed = null;
+  if (!me) return;
+  feed = new EventSource('/api/events');
+  feed.onmessage = (m) => {
+    const e = JSON.parse(m.data);
+    if (e.type === 'ring' && e.at !== rung.at) showRing(e);
+  };
+  // The browser reconnects by itself, except after a refusal.
+  feed.onerror = () => {
+    if (feed?.readyState === EventSource.CLOSED && me) setTimeout(() => me && hear(), 10_000);
+  };
+}
+
+let rung = {};
+let ringTimer;
+function showRing(e) {
+  rung = e;
+  endRing();
+  const box = document.createElement('div');
+  box.id = 'ring';
+  box.setAttribute('role', 'alert');
+  box.innerHTML = `${ICONS.bell}<span><b>${esc(t('ring_title'))}</b><small>${esc(e.name)}</small></span>
+    <button class="btn" data-a="endRing">${esc(t('close'))}</button><button class="btn pri" data-a="answer" data-v="${esc(e.camera)}">${esc(t('ring_look'))}</button>`;
+  (document.fullscreenElement || $('#app')).append(box);
+  chime();
+  ringTimer = setTimeout(endRing, 45_000);
+}
+function endRing() {
+  clearTimeout(ringTimer);
+  $('#ring')?.remove();
+}
+
+// Browsers only allow sound after somebody has touched the page.
+let audio;
+addEventListener('pointerdown', () => {
+  audio ??= new AudioContext();
+  if (audio.state === 'suspended') audio.resume();
+});
+function chime() {
+  if (audio?.state !== 'running') return;
+  [[660, 0], [523, 0.5], [660, 1.6], [523, 2.1]].forEach(([pitch, at]) => {
+    const [o, g, from] = [audio.createOscillator(), audio.createGain(), audio.currentTime + at];
+    o.frequency.value = pitch;
+    g.gain.setValueAtTime(0.35, from);
+    g.gain.exponentialRampToValueAtTime(0.001, from + 1.2);
+    o.connect(g).connect(audio.destination);
+    o.start(from);
+    o.stop(from + 1.2);
+  });
 }
 
 const formats = {};
@@ -1238,6 +1295,7 @@ function editCamera(c) {
     ${field('name', 'name', c?.name, '', 'required maxlength="60"')}
     ${field('main', 'address', c?.main, 'address_note', 'required placeholder="rtsp://192.168.1.20/stream1" autocapitalize="none" spellcheck="false"')}
     ${field('sub', 'low_address', c?.sub, 'low_address_note', 'placeholder="rtsp://192.168.1.20/stream2" autocapitalize="none" spellcheck="false"')}
+    ${field('doorbell', 'doorbell', c?.doorbell, 'doorbell_note', 'placeholder="192.168.1.20" inputmode="decimal"')}
     <div class="pair">${field('user', 'camera_user', c?.user, '', 'autocapitalize="none" spellcheck="false"')}
     <label class="f">${esc(t('password'))}<input type="password" name="password" autocomplete="new-password" placeholder="${c?.hasPassword ? '••••••••' : ''}">${c?.hasPassword ? `<small>${esc(t('password_kept'))}</small>` : ''}</label></div>
     <div class="pair"><label class="f">${esc(t('place'))}<select name="placeId"><option value="">${esc(t('no_place'))}</option>${places.map((p) => `<option value="${p.id}" ${p.id === c?.placeId ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}<option value="new">${esc(t('new_place'))}</option></select><small id="placeTime"></small></label>
@@ -1394,6 +1452,13 @@ const actions = {
   clock: (v) => (setPref('clock', v), draw()),
   edit: (v) => editCamera(cameras.find((c) => c.id === v)),
   close: closeDialog,
+  endRing,
+  answer: async (v) => {
+    endRing();
+    if (document.fullscreenElement) await document.exitFullscreen();
+    if (!$('#dlg').hidden) closeDialog();
+    location.hash = 'camera/' + v;
+  },
   grip: () => {
     if (!dragged) toast(t('move_hint'));
     dragged = false;
@@ -1641,6 +1706,7 @@ async function start() {
   if (me?.prefs) prefs = { ...DEFAULTS, ...me.prefs };
   applyPrefs();
   await setLanguage(prefs.lang);
+  hear();
   if (!me) return drawGate(state.setup);
   await loadCameras();
   draw();

@@ -13,6 +13,6 @@ COPY --from=go2rtc /usr/local/bin/go2rtc /usr/local/bin/
 ENV MIRILLA_DATA=/data
 USER 1000:1000
 VOLUME /data
-EXPOSE 8080
+EXPOSE 8080 20005/udp
 HEALTHCHECK --interval=30s --timeout=5s CMD wget -qO- http://127.0.0.1:8080/healthz || exit 1
 ENTRYPOINT ["tini", "--", "mirilla"]

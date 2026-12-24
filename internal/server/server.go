@@ -41,6 +41,9 @@ type Server struct {
 	mu      sync.Mutex
 	online  map[string]bool
 	viewers map[*viewer]bool
+	// rings is the last ring of each doorbell, listeners everybody to tell.
+	rings     map[string]event
+	listeners map[chan event]bool
 }
 
 // viewer is somebody watching live.
@@ -53,6 +56,7 @@ func New(st *store.Store, streams Streams, rec *record.Recorder, files fs.FS) *S
 	target := &url.URL{Scheme: "http", Host: media.APIAddr}
 	return &Server{
 		store: st, streams: streams, rec: rec, probe: media.Probe, files: files, online: map[string]bool{}, viewers: map[*viewer]bool{},
+		rings: map[string]event{}, listeners: map[chan event]bool{},
 		live: &httputil.ReverseProxy{
 			Rewrite:  func(p *httputil.ProxyRequest) { p.SetURL(target) },
 			ErrorLog: slog.NewLogLogger(slog.Default().Handler(), slog.LevelDebug),
@@ -72,6 +76,7 @@ func (s *Server) Handler() http.Handler {
 	m.HandleFunc("POST /api/users", s.admin(s.saveUser))
 	m.HandleFunc("PUT /api/users/{id}", s.admin(s.saveUser))
 	m.HandleFunc("DELETE /api/users/{id}", s.admin(s.deleteUser))
+	m.HandleFunc("GET /api/events", s.user(s.events))
 	m.HandleFunc("GET /api/cameras", s.user(s.cameras))
 	m.HandleFunc("GET /api/live/{id}/{quality}", s.user(s.watch))
 	m.HandleFunc("POST /api/cameras", s.admin(s.saveCamera))
@@ -422,6 +427,8 @@ type cameraView struct {
 	Sensitivity int  `json:"sensitivity,omitempty"`
 	// Mask is where movement doesn't count.
 	Mask store.Mask `json:"mask,omitempty"`
+	// Doorbell is the address the doorbell rings from.
+	Doorbell string `json:"doorbell,omitempty"`
 }
 
 func (s *Server) view(c store.Camera, admin bool) cameraView {
@@ -430,7 +437,7 @@ func (s *Server) view(c store.Camera, admin bool) cameraView {
 	s.mu.Unlock()
 	v := cameraView{ID: c.ID, Name: c.Name, PlaceID: c.PlaceID, TZ: c.TZ, Online: on || !known, HasSub: c.Sub != "", Info: c.Info, Shape: c.Shape, Fit: c.Fit, Record: c.Record, Always: c.Always, Moving: s.rec.Status()[c.ID].Moving}
 	if admin {
-		v.Sensitivity, v.Mask = c.Sensitivity, c.Mask
+		v.Sensitivity, v.Mask, v.Doorbell = c.Sensitivity, c.Mask, c.Doorbell
 		v.Main, v.Sub, v.User, v.HasPassword = c.Main, c.Sub, c.User, c.Pass != ""
 	}
 	return v
@@ -466,13 +473,14 @@ type cameraForm struct {
 	// NewPlace asks for a place with this name, using TZ, to put the camera in.
 	NewPlace   string
 	Shape, Fit string
+	Doorbell   string
 }
 
 // camera turns a filled-in form into a camera. A login typed inside the address
 // is moved to its own place. A blank password keeps the saved one, but only for
 // the same host: a saved password is never sent anywhere new.
 func (s *Server) camera(f cameraForm) (store.Camera, error) {
-	c := store.Camera{ID: f.ID, Name: strings.TrimSpace(f.Name), PlaceID: f.PlaceID, TZ: f.TZ, User: f.User, Pass: f.Password, Shape: f.Shape, Fit: f.Fit}
+	c := store.Camera{ID: f.ID, Name: strings.TrimSpace(f.Name), PlaceID: f.PlaceID, TZ: f.TZ, User: f.User, Pass: f.Password, Shape: f.Shape, Fit: f.Fit, Doorbell: strings.TrimSpace(f.Doorbell)}
 	main, user, pass, err := media.ParseAddress(f.Main)
 	if err != nil {
 		return c, err
@@ -556,6 +564,10 @@ func (s *Server) saveCamera(w http.ResponseWriter, r *http.Request) {
 	}
 	if !goodName(c.Name) {
 		fail(w, 400, "bad_name")
+		return
+	}
+	if !goodDoorbell(c) {
+		fail(w, 400, "bad_doorbell")
 		return
 	}
 	if c.Shape == "" {

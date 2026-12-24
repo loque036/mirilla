@@ -1,5 +1,5 @@
 """Runs the real image against a pretend camera and checks that video arrives."""
-import http.cookiejar, json, os, subprocess, sys, time, urllib.error, urllib.request
+import http.cookiejar, json, os, socket, subprocess, sys, time, urllib.error, urllib.request
 from playwright.sync_api import sync_playwright
 from websockets.sync.client import connect
 
@@ -116,6 +116,37 @@ def browser():
         shot("grid")
         clocks = [int(x[11:13]) for x in page.locator(".grid .ck").all_inner_texts()]
         assert (clocks[1] - clocks[0]) % 24 in (7, 8), clocks  # Tokyo and Madrid
+
+        # A doorbell, told apart by its address.
+        page.click("nav [data-v=settings]")
+        page.click("#order .open >> nth=1")
+        page.fill("#camera [name=doorbell]", "front door")
+        page.click("#camera .pri")
+        page.wait_for_function("() => document.querySelector('#camera .err').textContent.includes('192.168')")
+        page.fill("#camera [name=doorbell]", "192.0.2.7")
+        shot("doorbell-form")
+        page.click("#camera .pri")
+        page.wait_for_selector("#dlg", state="hidden")
+        page.click("nav [data-v=live]")
+        page.wait_for_function(playing, timeout=30_000)
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as bell:
+            bell.sendto(b"mirilla ring 192.0.2.8", ("127.0.0.1", 20005))
+            time.sleep(1)
+            assert not page.locator("#ring").count(), "somebody else's doorbell"
+            bell.sendto(b"mirilla ring 192.0.2.7", ("127.0.0.1", 20005))
+        page.wait_for_selector("#ring")
+        assert "Garden" in page.inner_text("#ring"), page.inner_text("#ring")
+        time.sleep(1)
+        shot("ring")
+        page.set_viewport_size({"width": 390, "height": 800})
+        shot("phone-ring")
+        page.set_viewport_size({"width": 1280, "height": 800})
+        page.click("#ring .pri")
+        page.wait_for_selector("#big")
+        assert "Garden" in page.inner_text(".head") and not page.locator("#ring").count()
+        page.click(".head [data-a=go]")
+        page.wait_for_function(playing, timeout=30_000)
+        print("the doorbell rang")
 
         # "Pretend" is 4:3 and "Garden" 16:9. Changing one must not touch the other.
         look = """s => [...document.querySelectorAll(s)].map(p => { const r = p.getBoundingClientRect();
@@ -497,7 +528,7 @@ def browser():
 try:
     sh("docker", "network", "create", "smoke")
     sh("docker", "run", "-d", "--name", "camera", "--network", "smoke", "alexxit/go2rtc:1.11.0", "go2rtc", "-config", CAMERA)
-    sh("docker", "run", "-d", "--name", "mirilla", "--network", "smoke", "-p", "8080:8080", "mirilla")
+    sh("docker", "run", "-d", "--name", "mirilla", "--network", "smoke", "-p", "8080:8080", "-p", "20005:20005/udp", "mirilla")
     for _ in range(30):
         try:
             urllib.request.urlopen(BASE + "/healthz", timeout=2)

@@ -155,6 +155,16 @@ func (r *Recorder) Sync() {
 	}
 }
 
+// Moved counts something else, such as a doorbell, as movement.
+func (r *Recorder) Moved(id string) {
+	r.mu.Lock()
+	w := r.workers[id]
+	r.mu.Unlock()
+	if w != nil {
+		w.moved(time.Now())
+	}
+}
+
 // Status reports on the cameras that are set to record.
 func (r *Recorder) Status() map[string]Status {
 	r.mu.Lock()

@@ -59,6 +59,8 @@ type Camera struct {
 	Sensitivity int  `json:"sensitivity"`
 	// Mask marks the parts of the picture where movement doesn't count.
 	Mask Mask `json:"mask,omitempty"`
+	// Doorbell is the address a Tapo doorbell rings from. Empty for other cameras.
+	Doorbell string `json:"doorbell,omitempty"`
 }
 
 // Mask divides a picture into MaskColumns by MaskRows cells and holds one bit
