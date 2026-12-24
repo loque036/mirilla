@@ -559,6 +559,7 @@ def browser():
         page.wait_for_function("() => document.documentElement.lang === 'bg'")
         time.sleep(1)
         shot("phone-settings")
+        assert re.fullmatch(r"Mirilla \d+\.\d+\.\d+", page.inner_text("#version")), page.inner_text("#version")
         page.reload()
         page.wait_for_function("() => document.documentElement.lang === 'bg' && document.documentElement.dataset.th === 'dark'")
         page.goto(BASE + "/#live")

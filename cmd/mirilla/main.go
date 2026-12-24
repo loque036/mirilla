@@ -20,6 +20,7 @@ import (
 	"github.com/loque036/mirilla/internal/ring"
 	"github.com/loque036/mirilla/internal/server"
 	"github.com/loque036/mirilla/internal/store"
+	"github.com/loque036/mirilla/internal/version"
 	"github.com/loque036/mirilla/web"
 )
 
@@ -84,7 +85,7 @@ func run() error {
 		srv.Shutdown(sctx)
 	}()
 
-	slog.Info("mirilla is listening", "address", srv.Addr)
+	slog.Info("mirilla is listening", "address", srv.Addr, "version", version.Number)
 	if st.NeedsSetup() {
 		slog.Warn("no user yet: open Mirilla and create one before others can reach it")
 	}

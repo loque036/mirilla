@@ -36,6 +36,7 @@ const ICONS = {
 const DEFAULTS = { theme: 'system', hue: 265, lang: 'auto', clock: 'left', cols: 3, phoneCols: 1 };
 const SHAPES = { '16:9': 16 / 9, '4:3': 4 / 3 };
 let me = null;
+let version = '';
 let prefs = { ...DEFAULTS };
 let cameras = [];
 let places = [];
@@ -1146,6 +1147,7 @@ function drawSettings() {
         <p class="lb over">${esc(t('colour'))}</p><div class="hue" role="group" aria-label="${esc(t('colour'))}">${HUES.map(([h, n]) => `<button data-a="hue" data-v="${h}" aria-label="${esc(t(n))}" aria-pressed="${prefs.hue === h}"></button>`).join('')}</div></div>
       <div class="card"><h2>${esc(t('language'))}</h2><select id="lang" aria-label="${esc(t('language'))}">${languageOptions(prefs.lang)}</select><p class="soft sm under">${esc(t('personal_note'))}</p></div>
       <div class="card"><h2>${esc(me.name)}</h2><div class="row"><button class="btn" data-a="password">${esc(t('change_password'))}</button><button class="btn" data-a="logout">${esc(t('log_out'))}</button></div></div>
+      <p class="soft sm" id="version">Mirilla ${esc(version)}</p>
     </section></div>`;
   $('#lang').value = prefs.lang;
   $$('.hue button').forEach((b) => b.style.setProperty('--c', b.dataset.v));
@@ -1751,6 +1753,7 @@ async function start() {
   }
   clockShift = state.now - Date.now();
   me = state.user || null;
+  version = state.version || '';
   if (me?.prefs) prefs = { ...DEFAULTS, ...me.prefs };
   applyPrefs();
   await setLanguage(prefs.lang);

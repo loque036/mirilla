@@ -20,6 +20,7 @@ import (
 	"github.com/loque036/mirilla/internal/record"
 	"github.com/loque036/mirilla/internal/store"
 	"github.com/loque036/mirilla/internal/talk"
+	"github.com/loque036/mirilla/internal/version"
 )
 
 const cookieName = "mirilla_session"
@@ -177,6 +178,7 @@ func (s *Server) state(w http.ResponseWriter, r *http.Request) {
 	out := map[string]any{"setup": s.store.NeedsSetup(), "now": time.Now().UnixMilli()}
 	if u, ok := s.current(r); ok {
 		out["user"] = map[string]any{"name": u.Name, "admin": u.Admin, "recordings": u.MaySeeRecordings(), "prefs": u.Prefs}
+		out["version"] = version.Number
 	}
 	reply(w, 200, out)
 }
@@ -463,7 +465,7 @@ func (s *Server) cameras(w http.ResponseWriter, r *http.Request) {
 			places = append(places, p)
 		}
 	}
-	all := map[string]any{"now": time.Now().UnixMilli(), "cameras": out, "places": places, "admin": u.Admin, "recordings": u.MaySeeRecordings()}
+	all := map[string]any{"now": time.Now().UnixMilli(), "cameras": out, "places": places, "admin": u.Admin, "recordings": u.MaySeeRecordings(), "version": version.Number}
 	if u.Admin {
 		users := []userView{}
 		for _, x := range s.store.Users() {
