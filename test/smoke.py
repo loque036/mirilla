@@ -197,9 +197,10 @@ def browser():
         page.click(".head [data-a=go]")
         page.wait_for_function(playing, timeout=30_000)
         # Again, and this time somebody answers. The pretend microphone beeps.
+        time.sleep(4)  # sooner it would be the same press
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as bell:
             bell.sendto(b"mirilla ring " + door.address.encode(), ("127.0.0.1", 20005))
-        page.click("#ring [data-a=answerTalk]")
+        page.click("#ring [data-a=answerTalk]", timeout=10_000)
         page.wait_for_selector("#talk[data-state=on]", timeout=15_000)
         assert not page.evaluate("() => document.querySelector('#big video').muted"), "can't hear the visitor"
         time.sleep(4)
