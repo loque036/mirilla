@@ -16,7 +16,8 @@ A small, simple viewer and recorder for home cameras. *Mirilla* is Spanish for t
 2. **Recording:** on movement or all the time, MP4 files with sound, automatic clean-up *(new)*
 3. **Playback:** a timeline per day with previews, downloads of a movement or a whole file, with the clock drawn in if you like *(new)*
 4. **Doorbells:** ring notifications and talking to the visitor, for TP-Link Tapo *(new)*
-5. **Android app**
+5. **Android app:** [Mirilla for Android](https://github.com/loque036/mirilla-android), for phones and tablets *(new)*
+6. **Home Assistant:** [Mirilla for Home Assistant](https://github.com/loque036/mirilla-homeassistant) *(new)*
 
 English, Spanish and Bulgarian are included. Object and face recognition are not planned.
 
@@ -63,6 +64,10 @@ Enter the password of your Tapo account in the camera's settings too. The camera
 - Browsers only allow the microphone on `https://` pages, so put Mirilla behind an HTTPS reverse proxy.
 - Mirilla logs in to the doorbell on TCP port 8800, inside your network. It doesn't save the password, only the SHA-256 hash of it that the doorbell asks for. Treat your settings file as secret all the same: the hash is enough to log in to your Tapo devices at home.
 - The Tapo app may have to allow this first, under Third-Party Compatibility.
+
+## Home Assistant
+
+[Mirilla for Home Assistant](https://github.com/loque036/mirilla-homeassistant) adds each camera with its live video, a motion sensor, a recording switch and, for doorbells, an event when somebody rings. It logs in with an access key, which you make under **Settings → Users → Access keys**. A key shows all cameras live and switches recording on and off, but can't open recordings or settings.
 
 ## Your data
 
