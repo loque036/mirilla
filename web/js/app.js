@@ -41,6 +41,7 @@ let prefs = { ...DEFAULTS };
 let cameras = [];
 let places = [];
 let users = []; // only for people who can change settings
+let keys = []; // the same
 let clockShift = 0; // server time minus this device's time
 let place = '';
 let tab = 'cams';
@@ -103,6 +104,7 @@ async function loadCameras() {
   cameras = d.cameras;
   places = d.places;
   users = d.users || [];
+  keys = d.keys || [];
   if (me) Object.assign(me, { admin: d.admin, recordings: d.recordings });
 }
 
@@ -1140,6 +1142,9 @@ function drawSettings() {
         .join('') || `<p class="soft">${esc(t('no_places'))}</p>`}</div></section>
       <section class="t-users t-more"><div class="row gap"><h2>${esc(t('users'))}</h2><button class="btn push" data-a="editUser" data-v="">${ICONS.plus}${esc(t('add_user'))}</button></div><div class="cams">${users
         .map((u) => `<div class="cam"><button class="open two-col" data-a="editUser" data-v="${u.id}"><span><b>${esc(u.name)}</b>${u.name === me.name ? ` <span class="soft">(${esc(t('you'))})</span>` : ''}<br><span class="soft sm">${esc(userAccess(u))}</span></span>${ICONS.next}</button></div>`)
+        .join('')}</div>
+        <div class="row gap over"><h2>${esc(t('keys'))}</h2><button class="btn push" data-a="addKey" data-v="">${ICONS.plus}${esc(t('add_key'))}</button></div><p class="soft sm gap">${esc(t('keys_note'))}</p><div class="cams">${keys
+        .map((k) => `<div class="cam"><button class="open two-col" data-a="removeKey" data-v="${k.id}"><span><b>${esc(k.name)}</b><br><span class="soft sm">${esc(new Date(k.made).toLocaleDateString(document.documentElement.lang, { dateStyle: 'medium' }))}</span></span><span class="danger">${esc(t('remove'))}</span></button></div>`)
         .join('')}</div></section></div>`}
     <section class="t-gen">
       <div class="card"><h2>${esc(t('clock'))}</h2>${segment('clock', prefs.clock, [['left', t('left')], ['right', t('right')], ['off', t('off')]], t('clock'))}<p class="soft sm under">${esc(t('clock_note'))}</p></div>
@@ -1231,6 +1236,23 @@ function editUser(u) {
     <div class="acts">${u && !own ? `<button type="button" class="btn danger pushed" data-a="removeUser" data-v="${u.id}">${esc(t('remove'))}</button>` : ''}
     <button type="button" class="btn" data-a="close">${esc(t('cancel'))}</button><button class="btn pri">${esc(t('save'))}</button></div></form>`);
   accessChosen();
+}
+
+/* access keys, for programs such as Home Assistant */
+
+function addKey() {
+  dialog(`<form id="key"><h2 id="dt">${esc(t('add_key'))}</h2>
+    <label class="f">${esc(t('key_name'))}<input type="text" name="name" value="${keys.length ? '' : 'Home Assistant'}" required maxlength="60" autocomplete="off"><small>${esc(t('key_name_note'))}</small></label>
+    <div class="err" role="alert"></div>
+    <div class="acts"><button type="button" class="btn" data-a="close">${esc(t('cancel'))}</button><button class="btn pri">${esc(t('create_key'))}</button></div></form>`);
+  $('#key [name=name]').select();
+}
+
+function showKey(key) {
+  dialog(`<h2 id="dt">${esc(t('new_key'))}</h2><p class="gap">${esc(t('new_key_note'))}</p>
+    <label class="f">${esc(t('key'))}<input type="text" id="newKey" value="${esc(key)}" readonly></label>
+    <div class="acts"><button class="btn" data-a="copyKey">${esc(t('copy'))}</button><button class="btn pri" data-a="close">${esc(t('close'))}</button></div>`);
+  $('#newKey').select();
 }
 
 function accessChosen() {
@@ -1522,6 +1544,26 @@ const actions = {
       <div class="acts"><button class="btn" data-a="close">${esc(t('cancel'))}</button><button class="btn danger" data-a="removePlaceNow" data-v="${v}">${esc(t('remove'))}</button></div>`);
   },
   editUser: (v) => editUser(users.find((u) => u.id === v)),
+  addKey,
+  copyKey: async () => {
+    const box = $('#newKey');
+    box.select();
+    // The first way only works over HTTPS.
+    if (navigator.clipboard) await navigator.clipboard.writeText(box.value);
+    else document.execCommand('copy');
+    toast(t('copied'));
+  },
+  removeKey: (v) => {
+    const k = keys.find((x) => x.id === v);
+    dialog(`<h2 id="dt">${esc(t('remove_title', { name: k.name }))}</h2><p>${esc(t('remove_key_text'))}</p>
+      <div class="acts"><button class="btn" data-a="close">${esc(t('cancel'))}</button><button class="btn danger" data-a="removeKeyNow" data-v="${v}">${esc(t('remove'))}</button></div>`);
+  },
+  removeKeyNow: async (v) => {
+    await api('DELETE', 'keys/' + v);
+    closeDialog();
+    await loadCameras();
+    draw();
+  },
   password: editPassword,
   removeUser: (v) => {
     const u = users.find((x) => x.id === v);
@@ -1638,6 +1680,14 @@ document.addEventListener('submit', (e) => {
       if (own) return start(); // the name, language or rights on this page may have changed
       await loadCameras();
       draw();
+    });
+  } else if (form.id === 'key') {
+    busy(form, button, async (f) => {
+      const { key } = await api('POST', 'keys', { name: f.name });
+      await loadCameras();
+      draw();
+      closeDialog();
+      showKey(key);
     });
   } else if (form.id === 'password') {
     busy(form, button, async (f) => {

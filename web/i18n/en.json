@@ -254,5 +254,19 @@
   "download_again": "Download again",
   "close": "Close",
   "error_export_failed": "Couldn’t prepare the video.",
-  "error_export_busy": "Other videos are being prepared. Try again in a moment."
+  "error_export_busy": "Other videos are being prepared. Try again in a moment.",
+  "keys": "Access keys",
+  "add_key": "Add key",
+  "keys_note": "For programs such as Home Assistant. A key shows the cameras live and switches recording on and off. It can’t open recordings or settings.",
+  "key_name": "Name",
+  "key_name_note": "What will use this key.",
+  "create_key": "Create key",
+  "new_key": "Your new key",
+  "new_key_note": "Copy it now. For your safety it isn’t shown again.",
+  "key": "Key",
+  "copy": "Copy",
+  "copied": "Copied.",
+  "remove_key_text": "Whatever uses this key loses access within seconds.",
+  "error_bad_key_name": "Give the key a name.",
+  "error_too_many_keys": "There are too many keys. Remove one you no longer use."
 }

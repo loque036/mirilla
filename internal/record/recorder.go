@@ -51,6 +51,8 @@ type Recorder struct {
 	mu      sync.Mutex
 	ctx     context.Context // nil until Run
 	workers map[string]*worker
+
+	album album
 }
 
 func New(l *Library, st *store.Store) *Recorder {
@@ -195,6 +197,11 @@ type worker struct {
 	level       float64
 	from, until time.Time // what to save because of the latest movement
 	moves       []move    // not yet written down with a clip
+	// The newest finished piece of video, for a picture of what it sees.
+	latest struct {
+		head []byte
+		chunk
+	}
 	// The last movement in each part of the picture.
 	spots [store.MaskColumns * store.MaskRows]time.Time
 
@@ -275,8 +282,21 @@ func (w *worker) keep(ctx context.Context, what string, do func(context.Context)
 	}
 }
 
-func (w *worker) source(sub bool) []string {
-	return []string{"-rtsp_transport", "tcp", "-timeout", "15000000", "-i", "rtsp://" + media.RTSPAddr + "/" + media.StreamName(w.camera.ID, sub)}
+func source(c store.Camera, sub bool) []string {
+	return []string{"-rtsp_transport", "tcp", "-timeout", "15000000", "-i", "rtsp://" + media.RTSPAddr + "/" + media.StreamName(c.ID, sub)}
+}
+
+// original passes on the camera's own video, only packed differently.
+func original(c store.Camera) []string {
+	args := append(source(c, false), "-map", "0:v:0", "-c:v", "copy", "-bsf:v", "dump_extra=freq=keyframe")
+	switch c.Info.Audio {
+	case "":
+	case "aac":
+		args = append(args, "-map", "0:a:0?", "-c:a", "copy")
+	default:
+		args = append(args, "-map", "0:a:0?", "-c:a", "aac", "-b:a", "48k")
+	}
+	return append(args, "-max_interleave_delta", "1000000", "-flush_packets", "1", "-muxdelay", "0", "-muxpreload", "0", "-f", "mpegts", "pipe:1")
 }
 
 // pipe runs FFmpeg and reads what it produces. It gives up on silence.
@@ -327,7 +347,7 @@ func (w *worker) watch(ctx context.Context) error {
 	if info.Width > 0 && info.Height > 0 {
 		height = min(max(frameWidth*info.Height/info.Width, 40), 320)
 	}
-	args := append([]string{"-threads", "1"}, w.source(sub)...)
+	args := append([]string{"-threads", "1"}, source(w.camera, sub)...)
 	args = append(args, "-map", "0:v:0", "-vf", "scale="+strconv.Itoa(frameWidth)+":"+strconv.Itoa(height)+":flags=area,format=gray",
 		"-fps_mode", "passthrough", "-f", "rawvideo", "pipe:1")
 	defer w.set(func() { w.watching, w.level = false, 0 })
@@ -400,21 +420,12 @@ func (w *worker) movesIn(c *openClip) [][2]int64 {
 /* video */
 
 func (w *worker) receive(ctx context.Context) error {
-	args := append(w.source(false), "-map", "0:v:0", "-c:v", "copy", "-bsf:v", "dump_extra=freq=keyframe")
-	switch w.camera.Info.Audio {
-	case "":
-	case "aac":
-		args = append(args, "-map", "0:a:0?", "-c:a", "copy")
-	default:
-		args = append(args, "-map", "0:a:0?", "-c:a", "aac", "-b:a", "48k")
-	}
-	args = append(args, "-max_interleave_delta", "1000000", "-flush_packets", "1", "-muxdelay", "0", "-muxpreload", "0", "-f", "mpegts", "pipe:1")
 	defer func() {
 		w.closeClip()
 		w.waiting = nil
 		w.set(func() { w.arriving = false })
 	}()
-	return pipe(ctx, args, func(in io.Reader) error {
+	return pipe(ctx, original(w.camera), func(in io.Reader) error {
 		return split(in, time.Now, w.add)
 	})
 }
@@ -424,7 +435,10 @@ func (w *worker) receive(ctx context.Context) error {
 func (w *worker) add(head []byte, c chunk) {
 	always := w.always.Load()
 	var from, until time.Time
-	w.set(func() { w.arriving, from, until = true, w.from, w.until })
+	w.set(func() {
+		w.arriving, from, until = true, w.from, w.until
+		w.latest.head, w.latest.chunk = head, c
+	})
 	if w.clip != nil {
 		if w.clip.always != always || !always && c.at.After(until) {
 			w.closeClip()

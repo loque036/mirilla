@@ -199,6 +199,9 @@ type data struct {
 	Places   []Place            `json:"places"`
 	// Recording is empty until somebody changes it.
 	Recording *Recording `json:"recording,omitempty"`
+	// Home tells this Mirilla from others.
+	Home string `json:"home,omitempty"`
+	Keys []Key  `json:"keys,omitempty"`
 }
 
 type Store struct {
@@ -226,6 +229,10 @@ func Open(dir string) (*Store, error) {
 		s.d.Sessions = map[string]session{}
 	}
 	changed := s.convertPlaces()
+	if s.d.Home == "" { // saved with the next change, or now if there already is a file
+		s.d.Home = random(8)
+		changed = changed || b != nil
+	}
 	for i := range s.d.Cameras {
 		if s.d.Cameras[i].Sensitivity == 0 {
 			s.d.Cameras[i].Sensitivity = DefaultSensitivity
@@ -471,6 +478,19 @@ func (s *Store) RecordCamera(id string, record, always bool, sensitivity int) er
 	for i := range s.d.Cameras {
 		if c := &s.d.Cameras[i]; c.ID == id {
 			c.Record, c.Always, c.Sensitivity = record, record && always, sensitivity
+			return s.save()
+		}
+	}
+	return ErrNotFound
+}
+
+// SwitchRecording turns recording off, and on again the way it was.
+func (s *Store) SwitchRecording(id string, on bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.d.Cameras {
+		if s.d.Cameras[i].ID == id {
+			s.d.Cameras[i].Record = on
 			return s.save()
 		}
 	}

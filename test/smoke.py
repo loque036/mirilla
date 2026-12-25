@@ -49,6 +49,58 @@ def frames(cam, quality):
         return kind, size
 
 
+def home(page, shot):
+    """What Home Assistant does, with a key made on the settings page."""
+    page.click("[data-a=addKey]")
+    page.click("#key .pri")
+    key = page.wait_for_selector("#newKey").input_value()
+    assert key.startswith("mirilla_"), key
+    page.wait_for_selector(".t-users :text('Home Assistant')")
+    shot("key")
+    page.click("#dlg [data-a=close]")
+    shot("keys")
+
+    def ask(path, body=None):
+        r = urllib.request.Request(BASE + path, method="PUT" if body else "GET", data=json.dumps(body).encode() if body else None)
+        r.add_header("Authorization", "Bearer " + key)
+        return urllib.request.urlopen(r, timeout=20)
+
+    cameras = json.load(ask("/api/home"))["cameras"]
+    for c in cameras:
+        began = time.time()
+        with ask(f"/api/home/{c['id']}/picture") as p:
+            picture = p.read()
+        print(f"seconds for a picture of {c['name']} (records: {c['record']}): {time.time() - began:.1f}, {len(picture)} bytes")
+        assert picture[:2] == b"\xff\xd8" and len(picture) > 5000
+    c = next(c for c in cameras if c["online"])
+    began = time.time()
+    with urllib.request.urlopen(BASE + c["video"], timeout=20) as v:
+        start = v.read(188 * 500)
+    print(f"seconds until live video: {time.time() - began:.1f}")
+    assert start[0] == 0x47 and start[188] == 0x47
+    found = subprocess.run(["docker", "exec", "-i", "mirilla", "ffprobe", "-v", "error", "-show_entries", "stream=codec_name", "-of", "csv=p=0", "-i", "pipe:0"], input=start, capture_output=True).stdout.decode()
+    assert "h264" in found and "aac" in found, found
+    with ask("/api/home/events") as e:
+        def news():
+            while True:
+                line = e.readline().decode()
+                if line.startswith("data: "):
+                    return json.loads(line[6:])
+        before = news()["cameras"][0]["record"]
+        for want in (not before, before):
+            ask(f"/api/home/{cameras[0]['id']}/recording", {"record": want}).close()
+            while news()["cameras"][0]["record"] != want:
+                pass
+    page.click("[data-a=removeKey]")
+    page.click("[data-a=removeKeyNow]")
+    page.wait_for_selector("#dlg", state="hidden")
+    try:
+        ask("/api/home")
+        raise AssertionError("the removed key still works")
+    except urllib.error.HTTPError as x:
+        assert x.code == 401
+
+
 class Doorbell:
     """Pretends to be a Tapo doorbell: checks the login and keeps the sound."""
 
@@ -467,6 +519,7 @@ def browser():
         page.wait_for_selector("#dlg", state="hidden")
         page.locator(".t-users").scroll_into_view_if_needed()
         shot("users")
+        home(page, shot)
         other = chrome.new_context(viewport={"width": 390, "height": 800}, locale="en-GB")
         guest = other.new_page()
         guest.on("pageerror", lambda e: problems.append(str(e)))

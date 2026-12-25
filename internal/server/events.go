@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -59,6 +60,12 @@ func (s *Server) Rang(a netip.Addr) {
 
 // events keeps a connection open and sends what happens.
 func (s *Server) events(w http.ResponseWriter, r *http.Request) {
+	s.tell(w, r, func() bool { _, ok := s.current(r); return ok }, func(camera string) bool { return s.mayWatch(token(r), camera) }, nil)
+}
+
+// tell keeps a connection open for as long as welcome says so. With state, it
+// also sends that, at first and whenever it has changed.
+func (s *Server) tell(w http.ResponseWriter, r *http.Request, welcome func() bool, mayHear func(camera string) bool, state func() []byte) {
 	ch := make(chan event, 16)
 	s.mu.Lock()
 	s.listeners[ch] = true
@@ -84,6 +91,24 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 	if !send(": hello\n\n") {
 		return
 	}
+	var last []byte
+	var look <-chan time.Time
+	news := func() bool {
+		now := state()
+		if bytes.Equal(now, last) {
+			return true
+		}
+		last = now
+		return send(fmt.Sprintf("data: %s\n\n", now))
+	}
+	if state != nil {
+		if !news() {
+			return
+		}
+		often := time.NewTicker(500 * time.Millisecond)
+		defer often.Stop()
+		look = often.C
+	}
 	alive := time.NewTicker(20 * time.Second)
 	defer alive.Stop()
 	for {
@@ -91,12 +116,17 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-r.Context().Done():
 			return
+		case <-look:
+			if !news() {
+				return
+			}
+			continue
 		case <-alive.C:
-			if _, ok := s.current(r); !ok {
+			if !welcome() {
 				return // logged out
 			}
 		case e := <-ch:
-			if !s.mayWatch(token(r), e.Camera) {
+			if !mayHear(e.Camera) {
 				continue
 			}
 			b, _ := json.Marshal(e)

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"io/fs"
 	"log/slog"
 	"net"
@@ -38,6 +39,7 @@ type Server struct {
 	probe   func(ctx context.Context, address, user, pass string) (store.Info, error)
 	files   fs.FS
 	live    http.Handler
+	play    func(ctx context.Context, c store.Camera, to io.Writer) error
 	limit   limiter
 
 	mu      sync.Mutex
@@ -60,7 +62,7 @@ func New(st *store.Store, streams Streams, rec *record.Recorder, files fs.FS) *S
 	target := &url.URL{Scheme: "http", Host: media.APIAddr}
 	return &Server{
 		store: st, streams: streams, rec: rec, probe: media.Probe, files: files, online: map[string]bool{}, viewers: map[*viewer]bool{}, talking: map[string]bool{},
-		rings: map[string]event{}, listeners: map[chan event]bool{},
+		rings: map[string]event{}, listeners: map[chan event]bool{}, play: record.Live,
 		live: &httputil.ReverseProxy{
 			Rewrite:  func(p *httputil.ProxyRequest) { p.SetURL(target) },
 			ErrorLog: slog.NewLogLogger(slog.Default().Handler(), slog.LevelDebug),
@@ -80,6 +82,13 @@ func (s *Server) Handler() http.Handler {
 	m.HandleFunc("POST /api/users", s.admin(s.saveUser))
 	m.HandleFunc("PUT /api/users/{id}", s.admin(s.saveUser))
 	m.HandleFunc("DELETE /api/users/{id}", s.admin(s.deleteUser))
+	m.HandleFunc("POST /api/keys", s.admin(s.addKey))
+	m.HandleFunc("DELETE /api/keys/{id}", s.admin(s.deleteKey))
+	m.HandleFunc("GET /api/home", s.key(s.home))
+	m.HandleFunc("GET /api/home/events", s.key(s.homeEvents))
+	m.HandleFunc("GET /api/home/{id}/picture", s.key(s.homePicture))
+	m.HandleFunc("PUT /api/home/{id}/recording", s.key(s.homeRecording))
+	m.HandleFunc("GET /api/home/{id}/video", s.homeVideo)
 	m.HandleFunc("GET /api/events", s.user(s.events))
 	m.HandleFunc("GET /api/cameras", s.user(s.cameras))
 	m.HandleFunc("GET /api/live/{id}/{quality}", s.user(s.watch))
@@ -472,6 +481,11 @@ func (s *Server) cameras(w http.ResponseWriter, r *http.Request) {
 			users = append(users, viewUser(x))
 		}
 		all["users"] = users
+		keys := []keyView{}
+		for _, k := range s.store.Keys() {
+			keys = append(keys, keyView{k.ID, k.Name, k.Made.UnixMilli()})
+		}
+		all["keys"] = keys
 	}
 	reply(w, 200, all)
 }

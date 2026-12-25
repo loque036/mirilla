@@ -254,5 +254,19 @@
   "download_again": "Descargar de nuevo",
   "close": "Cerrar",
   "error_export_failed": "No se pudo preparar el vídeo.",
-  "error_export_busy": "Se están preparando otros vídeos. Prueba en un momento."
+  "error_export_busy": "Se están preparando otros vídeos. Prueba en un momento.",
+  "keys": "Claves de acceso",
+  "add_key": "Añadir clave",
+  "keys_note": "Para programas como Home Assistant. Una clave muestra las cámaras en directo y activa o desactiva la grabación. No abre las grabaciones ni los ajustes.",
+  "key_name": "Nombre",
+  "key_name_note": "Qué usará esta clave.",
+  "create_key": "Crear clave",
+  "new_key": "Tu nueva clave",
+  "new_key_note": "Cópiala ahora. Por seguridad no se vuelve a mostrar.",
+  "key": "Clave",
+  "copy": "Copiar",
+  "copied": "Copiada.",
+  "remove_key_text": "Lo que use esta clave perderá el acceso en unos segundos.",
+  "error_bad_key_name": "Ponle un nombre a la clave.",
+  "error_too_many_keys": "Hay demasiadas claves. Quita alguna que ya no uses."
 }
